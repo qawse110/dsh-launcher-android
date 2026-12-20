@@ -6,9 +6,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.widget.AppCompatImageButton
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.Chip
@@ -285,5 +289,202 @@ object Ui {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { if (r > 0) topMargin = dp(context, rowSpacingDp) })
         }
+    }
+    // ---------------- 启动器主界面组件（v4.15） ----------------
+
+    /** 一个小型品牌徽记；只作视觉装饰，不向读屏重复播报。 */
+    fun brandMark(context: Context, label: String = "D"): TextView = TextView(context).apply {
+        text = label
+        textSize = 21f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(BRAND, 0xFF8B6DFF.toInt())).apply {
+            cornerRadius = dp(context, 13).toFloat()
+        }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    data class ActionTile(val view: MaterialCardView, val subtitle: TextView)
+
+    /**
+     * 次级工具磁贴：低饱和表面 + 单色图标徽章，只有主行动才用实心品牌按钮。
+     * 卡片整体是一个可访问节点，说明文字也纳入朗读；父网格让行内卡片等高。
+     */
+    fun actionTile(
+        context: Context,
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        onClick: () -> Unit
+    ): ActionTile {
+        val card = MaterialCardView(context).apply {
+            radius = dp(context, 18).toFloat()
+            setCardBackgroundColor(SURFACE_CONTAINER)
+            strokeColor = withAlpha(OUTLINE, 0xCC)
+            strokeWidth = dp(context, 1)
+            cardElevation = 0f
+            useCompatPadding = false
+            rippleColor = ColorStateList.valueOf(withAlpha(BRAND, 0x33))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 10), dp(context, 12), dp(context, 8), dp(context, 12))
+            // 读屏把整张磁贴读成一句，不逐个念装饰图标。
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val badge = FrameLayout(context).apply {
+            background = rounded(context, withAlpha(BRAND, 0x1F), 12, withAlpha(BRAND, 0x36))
+        }
+        val icon = ImageView(context).apply {
+            setImageResource(iconRes)
+            imageTintList = ColorStateList.valueOf(BRAND)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        badge.addView(icon, FrameLayout.LayoutParams(dp(context, 20), dp(context, 20), Gravity.CENTER))
+        row.addView(badge, LinearLayout.LayoutParams(dp(context, 36), dp(context, 36)).apply {
+            rightMargin = dp(context, 9)
+        })
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(context).apply {
+            text = title
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT_PRIMARY)
+            maxLines = 2
+        })
+        val sub = TextView(context).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(TEXT_SECONDARY)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(context, 3), 0, 0)
+        }
+        texts.addView(sub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(row, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        card.contentDescription = title + "，" + subtitle
+        return ActionTile(card, sub)
+    }
+
+    /**
+     * 运行环境芯片：带色调的轻量胶囊，48dp 可点高度；颜色之外始终有状态文字。
+     * onClick 为空表示纯展示（例如尚未到可处理时机的只读项）。
+     */
+    fun statusChip(context: Context, label: String, color: Int, onClick: (() -> Unit)? = null): MaterialButton =
+        MaterialButton(context).apply {
+            text = label
+            isAllCaps = false
+            minWidth = 0
+            minHeight = dp(context, 48)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(color)
+            backgroundTintList = ColorStateList.valueOf(withAlpha(color, 0x1C))
+            strokeColor = ColorStateList.valueOf(withAlpha(color, 0x55))
+            strokeWidth = dp(context, 1)
+            cornerRadius = dp(context, 24)
+            insetTop = 0
+            insetBottom = 0
+            setPadding(dp(context, 11), 0, dp(context, 11), 0)
+            isClickable = onClick != null
+            isFocusable = onClick != null
+            if (onClick != null) setOnClickListener { onClick() }
+            contentDescription = label
+        }
+    // ---------------- 子页面共享组件（v4.17） ----------------
+
+    /** 统一的 48dp 图标按钮：返回、刷新、更多、复制等。 */
+    fun iconButton(
+        context: Context,
+        iconRes: Int,
+        description: String,
+        onClick: () -> Unit,
+        tint: Int = TEXT_SECONDARY,
+        tonal: Boolean = true
+    ): AppCompatImageButton = AppCompatImageButton(context).apply {
+        setImageResource(iconRes)
+        setColorFilter(tint)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
+        background = if (tonal) rounded(context, SURFACE_CONTAINER, 14, withAlpha(OUTLINE, 0x99))
+        else rounded(context, Color.TRANSPARENT, 12)
+        contentDescription = description
+        minimumWidth = dp(context, 48)
+        minimumHeight = dp(context, 48)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+    }
+
+    /** 紧凑的状态徽标：淡色底 + 描边 + 明确文字，用于卡片右上角/标题行。 */
+    fun badge(context: Context, label: String, color: Int): TextView = TextView(context).apply {
+        text = label
+        textSize = 11.5f
+        typeface = Typeface.DEFAULT_BOLD
+        includeFontPadding = false
+        gravity = Gravity.CENTER
+        setTextColor(color)
+        setPadding(dp(context, 9), dp(context, 6), dp(context, 9), dp(context, 6))
+        background = rounded(context, withAlpha(color, 0x1F), 11, withAlpha(color, 0x55))
+        contentDescription = label
+    }
+
+    /** 统一子页面页头：左侧返回图标、标题/副标题，可选尾部动作。 */
+    fun subpageHeader(
+        context: Context,
+        title: String,
+        subtitle: String? = null,
+        onBack: (() -> Unit)? = null,
+        trailing: View? = null
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        if (onBack != null) {
+            addView(iconButton(context, R.drawable.ic_ux_back, "返回", onBack), LinearLayout.LayoutParams(dp(context, 48), dp(context, 48)).apply {
+                rightMargin = dp(context, 10)
+            })
+        }
+        val texts = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = title
+                textSize = 23.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(TEXT_PRIMARY)
+                letterSpacing = -0.015f
+            })
+            if (!subtitle.isNullOrBlank()) addView(TextView(context).apply {
+                text = subtitle
+                textSize = 12.5f
+                setTextColor(TEXT_SECONDARY)
+                setPadding(0, dp(context, 2), 0, 0)
+            })
+        }
+        addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (trailing != null) addView(trailing, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(context, 8)
+        })
+    }
+
+    /** 子页面分区标题：13sp 粗体次级字色，右侧可跟一个数量/状态徽标。 */
+    fun sectionHeading(context: Context, title: String, trailing: String? = null): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(context).apply {
+            text = title
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT_SECONDARY)
+            letterSpacing = 0.02f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (trailing != null) addView(badge(context, trailing, TEXT_SECONDARY))
     }
 }

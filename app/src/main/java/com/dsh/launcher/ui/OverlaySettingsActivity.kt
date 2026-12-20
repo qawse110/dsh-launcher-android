@@ -46,7 +46,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private lateinit var displayModeSwitch: SwitchMaterial
     private lateinit var autoModeSwitch: SwitchMaterial
     private lateinit var hideWhenIdleSwitch: SwitchMaterial
-    private lateinit var permissionHint: TextView
+    private var permissionHint: TextView? = null
     private var importHint: TextView? = null
     /** TTS 试听结果提示（失败时告知已回退系统引擎，别让用户对着没声音的按钮发愣）。 */
     private var previewHint: TextView? = null
@@ -56,6 +56,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private var previewBtnUsed = false
     /** 试听状态文案（跨 rebuild 保留：切换引擎/音色会重建 View 树，提示不该被冲掉）。 */
     private var previewStatus: Pair<String, Int>? = null
+    /** 当前页签仅是本页视图状态，不写入任何设置。 */
+    private var activeTab = 0
 
     private val importPet = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -73,46 +75,68 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private fun prefs() = getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
 
     private fun buildUi(): ViewGroup {
-        val root = LinearLayout(this).apply {
+        // 切换页签会重建视图：先清空可能指向旧 View 树的提示引用；业务状态仍在 prefs/字段中。
+        permissionHint = null
+        importHint = null
+        previewHint = null
+        val outerRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui.BG)
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            setPadding(dp(20), dp(12), dp(20), dp(18))
         }
+        outerRoot.addView(Ui.subpageHeader(
+            this, "悬浮窗与桌宠", "状态桥接 · 外观、提醒与后台运行",
+            onBack = { finish() }
+        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        root.addView(TextView(this).apply {
-            text = "⛅ dsh 状态桥接"
-            textSize = 22f
+        val pages = Array(3) { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL } }
+        var currentPage = pages[0]
+        val tabTitles = listOf("外观与提醒", "语音播报", "服务与保活")
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabTitles.forEachIndexed { index, title ->
+            val selected = activeTab == index
+            val tab = Ui.statusChip(this, title, if (selected) Ui.BRAND else Ui.TEXT_SECONDARY) {
+                if (activeTab != index) {
+                    activeTab = index
+                    setContentView(buildUi())
+                }
+            }
+            tab.textSize = 12.5f
+            tab.setPadding(dp(4), 0, dp(4), 0)
+            tab.contentDescription = title + if (selected) "，当前页签" else "，切换到此页签"
+            tabs.addView(tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index > 0) leftMargin = dp(6)
+            })
+        }
+        outerRoot.addView(tabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14); bottomMargin = dp(2)
+        })
+
+        fun section(text: String): TextView = TextView(this).apply {
+            this.text = text
+            textSize = 13f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_PRIMARY)
-        })
-        root.addView(TextView(this).apply {
-            text = "悬浮窗显示运行情况 · 点击打开 Web · AI 结束可提示"
-            textSize = 12f
             setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(0, dp(2), 0, dp(8))
-        })
-
-        fun section(text: String): TextView = Ui.sectionLabel(this, text).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            setPadding(dp(2), dp(16), dp(2), dp(7))
         }
 
         fun card(block: LinearLayout.() -> Unit): MaterialCardView {
-            val c = Ui.card(this, radiusDp = 16, background = Ui.SURFACE_CONTAINER, elevationDp = 1f)
+            val c = Ui.card(this, radiusDp = 20, background = Ui.SURFACE_CONTAINER,
+                stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
+                setContentPadding(dp(16), dp(14), dp(16), dp(14))
+            }
             val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; block() }
             c.addView(list)
-            root.addView(c, LinearLayout.LayoutParams(
+            currentPage.addView(c, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) })
+            ).apply { topMargin = dp(0) })
             return c
         }
 
         // 悬浮窗样式：状态条 / 桌宠（单选 Chip 组，宽度贴合内容不再挤压）
         val style = prefs().getString("overlay_style", "pill") ?: "pill"
-        root.addView(section("悬浮窗样式"))
+        currentPage.addView(section("悬浮窗样式"))
         card {
             addView(Ui.optionChips(
                 this@OverlaySettingsActivity,
@@ -131,7 +155,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
         }
 
         if (style == "pet") {
-            root.addView(section("桌宠"))
+            currentPage.addView(section("桌宠"))
             card {
                 // 桌宠大小（单选 Chip 组）
                 val currentSize = prefs().getString("pet_size", "medium") ?: "medium"
@@ -228,7 +252,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
         }
 
         // 显示内容
-        root.addView(section("显示内容"))
+        currentPage.addView(section("显示内容"))
         card {
             overlaySwitch = addSwitch(this, "悬浮窗显示", "在其它应用上层显示 dsh 运行状态（关闭后普通与无障碍通道的悬浮窗一并隐藏）", "overlay_enabled", true) { checked ->
                 if (checked) StatusBridgeService.resetDismissed(this@OverlaySettingsActivity)
@@ -248,14 +272,15 @@ class OverlaySettingsActivity : AppCompatActivity() {
         }
 
         // 提醒方式
-        root.addView(section("提醒方式"))
+        currentPage.addView(section("提醒方式"))
         card {
             soundSwitch = addSwitch(this, "声音提示", "AI 输出结束后由应用自身播放提示音", "sound_enabled", true)
             notifySwitch = addSwitch(this, "通知提示", "发送静默通知（不附带提示音）", "notify_enabled", true)
         }
 
+        currentPage = pages[1]
         // TTS 播报引擎
-        root.addView(section("TTS 播报"))
+        currentPage.addView(section("TTS 播报"))
         card {
             val engines = linkedMapOf(
                 "system" to "系统引擎（离线）",
@@ -271,13 +296,12 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 "zh-CN-liaoning-XiaobeiNeural" to "晓北 · 女声东北",
                 "zh-CN-shaanxi-XiaoniNeural" to "晓妮 · 女声陕西"
             )
-            val engineBtn = Ui.button(this@OverlaySettingsActivity, "", { }, filled = false)
             val voiceBtn = Ui.button(this@OverlaySettingsActivity, "", { }, filled = false)
             fun setPreviewStatus(text: String, color: Int) {
                 previewStatus = text to color
                 applyPreviewStatus()
             }
-            val previewBtn = Ui.button(this@OverlaySettingsActivity, "▶ 试听当前音色", {
+            val previewBtn = Ui.button(this@OverlaySettingsActivity, "试听当前音色", {
                 val ctx = this@OverlaySettingsActivity
                 val v = prefs().getString("tts_edge_voice", "zh-CN-XiaoxiaoNeural")
                     ?: "zh-CN-XiaoxiaoNeural"
@@ -298,10 +322,9 @@ class OverlaySettingsActivity : AppCompatActivity() {
                     }
                 }
                 EdgeTts.enqueue("你好，这是当前的语音效果。", v, EdgeTts.Mode.FLUSH)
-            }, filled = false)
+            }, filled = true)
             fun refresh() {
                 val cur = prefs().getString("tts_engine", "system") ?: "system"
-                engineBtn.text = "引擎：" + (engines[cur] ?: engines["system"]!!)
                 val v = prefs().getString("tts_edge_voice", "zh-CN-XiaoxiaoNeural")
                     ?: "zh-CN-XiaoxiaoNeural"
                 voiceBtn.text = "音色：" + (voices[v] ?: v) + "  ▸"
@@ -309,10 +332,15 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 voiceBtn.visibility = if (edge) View.VISIBLE else View.GONE
                 previewBtn.visibility = if (edge) View.VISIBLE else View.GONE
             }
-            engineBtn.setOnClickListener {
-                val next = if ((prefs().getString("tts_engine", "system") ?: "system") == "edge") "system" else "edge"
-                prefs().edit().putString("tts_engine", next).apply()
-                refresh()
+            val engineRow = Ui.optionChips(
+                this@OverlaySettingsActivity,
+                listOf("系统引擎（离线）" to "system", "Edge 在线语音" to "edge"),
+                prefs().getString("tts_engine", "system") ?: "system"
+            ) { next ->
+                if ((prefs().getString("tts_engine", "system") ?: "system") != next) {
+                    prefs().edit().putString("tts_engine", next).apply()
+                    setContentView(buildUi())
+                }
             }
             // 音色一次弹窗全列出、单选直达——不再逐个点击轮换
             voiceBtn.setOnClickListener {
@@ -332,19 +360,26 @@ class OverlaySettingsActivity : AppCompatActivity() {
                     .show()
             }
             refresh()
-            addView(engineBtn, LinearLayout.LayoutParams(
+            addView(TextView(this@OverlaySettingsActivity).apply {
+                text = "播报引擎"
+                textSize = 13f
+                setTextColor(Ui.TEXT_SECONDARY)
+                setPadding(0, dp(2), 0, dp(4))
+            })
+            addView(engineRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) })
+            ))
             addView(voiceBtn, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) })
+            ).apply { topMargin = dp(12) })
             addView(previewBtn, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) })
+            ).apply { topMargin = dp(10) })
             previewHint = TextView(this@OverlaySettingsActivity).apply {
-                text = "音色点击弹窗直选；试听与播报均需联网，失败自动回退系统引擎。"
-                textSize = 11f
-                setTextColor(Ui.TEXT_MUTED)
+                text = "音色点击弹窗直选；Edge 试听与播报需联网，失败自动回退系统引擎。"
+                textSize = 12f
+                setTextColor(Ui.TEXT_SECONDARY)
+                setLineSpacing(dp(2).toFloat(), 1f)
                 setPadding(0, dp(8), 0, 0)
             }
             addView(previewHint, LinearLayout.LayoutParams(
@@ -353,16 +388,18 @@ class OverlaySettingsActivity : AppCompatActivity() {
             applyPreviewStatus() // rebuild 后回填上一次的试听状态
         }
 
+        currentPage = pages[2]
+        permissionHint = null
         permissionHint = TextView(this).apply {
             textSize = 12f
             setTextColor(Ui.WARNING)
             setPadding(dp(2), dp(10), dp(2), dp(4))
         }
-        root.addView(permissionHint)
+        currentPage.addView(permissionHint)
         refreshPermissionHint()
 
         // 服务控制
-        root.addView(section("服务控制"))
+        currentPage.addView(section("服务控制"))
         card {
             val startBtn = Ui.button(this@OverlaySettingsActivity, "启动桥接服务", {
                 if (Build.VERSION.SDK_INT >= 33 &&
@@ -374,8 +411,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 StatusBridgeService.start(this@OverlaySettingsActivity)
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 if (Build.VERSION.SDK_INT >= 23 && !pm.isIgnoringBatteryOptimizations(packageName)) {
-                    permissionHint.text = "⚠ 建议开启“忽略电池优化”，否则后台可能被系统杀死"
-                    permissionHint.setTextColor(Ui.WARNING)
+                    permissionHint?.text = "⚠ 建议开启“忽略电池优化”，否则后台可能被系统杀死"
+                    permissionHint?.setTextColor(Ui.WARNING)
                 }
             }, filled = true)
             val stopBtn = Ui.button(this@OverlaySettingsActivity, "停止服务", {
@@ -392,7 +429,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
         }
 
         // 后台保活（灭屏空闲保活窗，单选 Chip 组：五档文案不再挤成一排窄按钮）
-        root.addView(section("后台保活"))
+        currentPage.addView(section("后台保活"))
         card {
             val options = linkedMapOf(
                 0 to "关闭",
@@ -422,7 +459,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
         }
 
         // 权限与保活
-        root.addView(section("权限与保活"))
+        currentPage.addView(section("权限与保活"))
         card {
             val permBtn = Ui.button(this@OverlaySettingsActivity, "授予悬浮窗权限", {
                 openOverlaySettings()
@@ -461,7 +498,13 @@ class OverlaySettingsActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) })
         }
 
-        return ScrollView(this).apply { addView(root) }
+        outerRoot.addView(pages[activeTab.coerceIn(0, 2)], LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        return ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(outerRoot)
+        }
     }
 
     private fun setStyle(style: String) {
@@ -584,7 +627,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
+            setPadding(0, dp(10), 0, dp(10))
+            isFocusable = true
         }
         val textWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         textWrap.addView(TextView(this).apply {
@@ -594,8 +638,10 @@ class OverlaySettingsActivity : AppCompatActivity() {
         })
         textWrap.addView(TextView(this).apply {
             text = desc
-            textSize = 11f
-            setTextColor(Ui.TEXT_MUTED)
+            textSize = 12f
+            setTextColor(Ui.TEXT_SECONDARY)
+            setPadding(0, dp(2), dp(8), 0)
+            setLineSpacing(dp(1).toFloat(), 1f)
         })
         val sw = SwitchMaterial(this)
         sw.isChecked = prefs().getBoolean(key, default)
@@ -603,6 +649,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
             prefs().edit().putBoolean(key, checked).apply()
             onChecked?.invoke(checked)
         }
+        row.contentDescription = title + "：" + desc
+        row.setOnClickListener { sw.toggle() }
         row.addView(textWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(sw, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -629,8 +677,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
             a11yFresh -> "✓ 无障碍通道已连接"
             else -> "⚠ 无障碍已开启但未连接（可点下方「一键修复」，或到系统设置关闭再打开）"
         }
-        permissionHint.text = "$overlayPart\n$a11yPart"
-        permissionHint.setTextColor(
+        permissionHint?.text = "$overlayPart\n$a11yPart"
+        permissionHint?.setTextColor(
             when {
                 !can -> Ui.WARNING
                 a11yEnabled && !a11yFresh -> Ui.WARNING
@@ -653,17 +701,17 @@ class OverlaySettingsActivity : AppCompatActivity() {
             false
         }
         if (granted) {
-            permissionHint.text = "正在重置无障碍服务…"
-            permissionHint.setTextColor(Ui.TEXT_MUTED)
+            permissionHint?.text = "正在重置无障碍服务…"
+            permissionHint?.setTextColor(Ui.TEXT_MUTED)
             Thread {
                 val ok = KeepAliveAccessibilityService.repairViaSecureSettings(this)
                 runOnUiThread {
                     if (ok) {
-                        permissionHint.text = "✓ 已重置无障碍服务，系统将在数秒内重新连接；若悬浮窗仍未出现请稍候或重启应用"
-                        permissionHint.setTextColor(Ui.SUCCESS)
+                        permissionHint?.text = "✓ 已重置无障碍服务，系统将在数秒内重新连接；若悬浮窗仍未出现请稍候或重启应用"
+                        permissionHint?.setTextColor(Ui.SUCCESS)
                     } else {
-                        permissionHint.text = "⚠ 重置失败，请到系统无障碍设置手动关闭再打开"
-                        permissionHint.setTextColor(Ui.WARNING)
+                        permissionHint?.text = "⚠ 重置失败，请到系统无障碍设置手动关闭再打开"
+                        permissionHint?.setTextColor(Ui.WARNING)
                     }
                 }
             }.start()
@@ -681,8 +729,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
                     cb.setPrimaryClip(android.content.ClipData.newPlainText(
                         "adb", "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
                     ))
-                    permissionHint.text = "✓ 命令已复制，电脑执行后再点「一键修复」"
-                    permissionHint.setTextColor(Ui.SUCCESS)
+                    permissionHint?.text = "✓ 命令已复制，电脑执行后再点「一键修复」"
+                    permissionHint?.setTextColor(Ui.SUCCESS)
                 }
                 .setNeutralButton("打开无障碍设置") { _, _ ->
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -717,8 +765,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         } else {
-            permissionHint.text = "✓ 已忽略电池优化"
-            permissionHint.setTextColor(Ui.SUCCESS)
+            permissionHint?.text = "✓ 已忽略电池优化"
+            permissionHint?.setTextColor(Ui.SUCCESS)
         }
     }
 

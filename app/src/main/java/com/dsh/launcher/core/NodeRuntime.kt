@@ -190,7 +190,8 @@ object NodeRuntime {
     /** 返回在嵌入式终端中运行 node 的命令前缀（含 LD_LIBRARY_PATH）。 */
     fun nodeEnvPrefix(context: Context): String {
         val dir = ensureExtracted(context).absolutePath
+        val cert = File(TermuxRuntime.prefix(context), "etc/tls/cert.pem").absolutePath
         return "export LD_LIBRARY_PATH=$dir/lib; export HOME=$dir; export TMPDIR=$dir/tmp; " +
-            "OPENSSL_CONF=/dev/null; TERM=xterm-256color "
+            "export OPENSSL_CONF=/dev/null SSL_CERT_FILE=$cert; export TERM=xterm-256color "
     }
 }

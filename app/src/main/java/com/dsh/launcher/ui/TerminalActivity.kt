@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -66,74 +67,77 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
             setBackgroundColor(Ui.BG)
         }
 
-        // ── 顶栏 ────────────────────────────────────────
-        statusLabel = TextView(this).apply {
-            textSize = 12f
+        // ── 紧凑顶栏：返回 + 标题/会话状态 + 粘贴 + 更多 ──
+        val titleLabel = TextView(this).apply {
+            text = "终端"
+            textSize = 15f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_PRIMARY)
-            setPadding(dp(12), dp(6), dp(6), dp(6))
+        }
+        statusLabel = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Ui.TEXT_SECONDARY)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
         }
         fontLabel = TextView(this).apply {
-            text = "${currentTextSize}sp"
-            textSize = 11f
+            text = currentTextSize.toString() + "sp"
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.BRAND, 0x1F), 10)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            contentDescription = "当前终端字体大小 " + currentTextSize.toString() + "sp"
         }
-        // Termux 风格 Ctrl 修饰键徽章：按音量键激活后显示，发送后自动隐藏
         ctrlBadge = TextView(this).apply {
-            text = "⌃ Ctrl"
-            textSize = 11f
+            text = "Ctrl"
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.BRAND)
-            background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.BRAND, 0x22), 6)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.BRAND, 0x22), 10)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
             visibility = View.GONE
         }
-        val pasteBtn = Ui.button(this, "📋 粘贴", { pasteFromClipboard() }, filled = false, compact = true)
-        val fontMinusBtn = Ui.button(this, "A−", { setFontSize(currentTextSize - 1) }, filled = false, compact = true)
-        val fontPlusBtn = Ui.button(this, "A+", { setFontSize(currentTextSize + 1) }, filled = false, compact = true)
-        val restartBtn = Ui.button(this, "⟳ 重启", { restartSession() }, filled = false, compact = true)
-        val exitBtn = Ui.button(this, "✕ 退出", { maybeExit() }, filled = false, compact = true, color = Ui.DANGER)
-
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Ui.SURFACE_CONTAINER_HIGH)
-            setPadding(dp(8), 0, dp(8), 0)
-            addView(statusLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(4)
-            })
-            addView(ctrlBadge, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(4) })
-            addView(fontLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            addView(pasteBtn)
-            addView(fontMinusBtn)
-            addView(fontPlusBtn)
-            addView(restartBtn)
-            addView(exitBtn)
+            setPadding(dp(8), dp(4), dp(6), dp(4))
+            addView(Ui.iconButton(this@TerminalActivity, R.drawable.ic_ux_back, "返回", { handleTerminalBack() }, tint = Ui.TEXT_PRIMARY, tonal = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(LinearLayout(this@TerminalActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(titleLabel)
+                addView(statusLabel)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2); rightMargin = dp(6) })
+            addView(ctrlBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4) })
+            addView(fontLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(2) })
+            addView(Ui.iconButton(this@TerminalActivity, R.drawable.ic_ux_copy, "粘贴剪贴板", { pasteFromClipboard() }, tint = Ui.TEXT_PRIMARY, tonal = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(Ui.iconButton(this@TerminalActivity, R.drawable.ic_ux_more, "更多终端操作", { showMoreMenu() }, tint = Ui.TEXT_PRIMARY, tonal = false), LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        root.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        root.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)))
 
         // ── 终端占满剩余空间 ─────────────────────────────
         root.addView(terminalView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        // ── 底栏快捷条：软键盘不支持的常用键 ─────────────
-        val keyStrip = buildKeyStrip()
-        root.addView(keyStrip, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(40)
+        // ── 底栏快捷条：更大的触控与字号，CTRL 用品牌色区分 ──
+        root.addView(buildKeyStrip(), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
         ))
 
-        // ── 提示条：返回键可退出、辅助功能提示 ───────────
+        // ── 提示条：12sp 可读说明，不再挤成 10sp 小字 ──
         root.addView(TextView(this).apply {
-            text = "返回键退出 · 音量键=下一按 Ctrl（硬件键盘）· 长按选词可复制"
-            textSize = 10f
-            setTextColor(Ui.TEXT_MUTED)
+            text = "音量键=Ctrl · 长按终端可复制\n更多：调整字体 / 重启会话 / 退出"
+            textSize = 12f
+            setTextColor(Ui.TEXT_SECONDARY)
             gravity = Gravity.CENTER
-            setPadding(0, dp(3), 0, dp(3))
+            setLineSpacing(dp(1).toFloat(), 1f)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
             setBackgroundColor(Ui.SURFACE_CONTAINER_LOW)
         }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(20)
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
         setContentView(root)
@@ -198,7 +202,8 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     private fun updateStatusBar() {
         val shell = detectShell().substringAfterLast('/')
         val pid = session?.getPid()?.takeIf { it > 0 } ?: 0
-        statusLabel.text = if (pid > 0) "内置终端 · $shell [pid $pid]" else "内置终端 · $shell"
+        statusLabel.text = if (pid > 0) "$shell · pid $pid" else "$shell · 就绪"
+        statusLabel.contentDescription = "终端会话 " + statusLabel.text
     }
 
     override fun onDestroy() {
@@ -231,16 +236,47 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
             return true // 拦截：不调节音量，作为 Ctrl 修饰
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-            val ime = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            if (ime.isAcceptingText) {
-                ime.hideSoftInputFromWindow(currentFocus?.windowToken, 0)
-                terminalView.requestFocus()
-            } else {
-                maybeExit()
-            }
+            handleTerminalBack()
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /** 返回图标与系统返回键共用：先收键盘，再按需确认退出。 */
+    private fun handleTerminalBack() {
+        val ime = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (ime.isAcceptingText) {
+            ime.hideSoftInputFromWindow(currentFocus?.windowToken, 0)
+            terminalView.requestFocus()
+        } else {
+            maybeExit()
+        }
+    }
+
+    /** 「更多」菜单收纳低频动作：字体缩放、重启、退出。 */
+    private fun showMoreMenu() {
+        val items = arrayOf("减小字体（当前 " + currentTextSize + "sp）", "增大字体（当前 " + currentTextSize + "sp）", "重启终端会话", "退出终端")
+        AlertDialog.Builder(this)
+            .setTitle("终端选项")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> setFontSize(currentTextSize - 1)
+                    1 -> setFontSize(currentTextSize + 1)
+                    2 -> confirmRestartSession()
+                    3 -> maybeExit()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmRestartSession() {
+        AlertDialog.Builder(this)
+            .setTitle("重启终端会话？")
+            .setMessage("当前会话中正在运行的命令会被终止，并启动一个新的 shell。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("重启") { _, _ -> restartSession() }
+            .show()
     }
 
     /** 退出终端：会话里还有活动命令时先确认，避免误触返回键丢掉会话。 */
@@ -262,11 +298,12 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     override fun onTextChanged(changedSession: TerminalSession) { terminalView.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) {
         val title = changedSession.title
-        if (!title.isNullOrBlank()) statusLabel.text = "内置终端 · $title"
+        if (!title.isNullOrBlank()) statusLabel.text = title
     }
     override fun onSessionFinished(finishedSession: TerminalSession) {
         runOnUiThread {
-            statusLabel.text = "内置终端 · shell 已退出（点「重启」继续）"
+            statusLabel.text = "shell 已退出 · 可在更多菜单重启"
+            statusLabel.contentDescription = "终端会话已退出，可打开更多菜单重启"
         }
     }
     override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
@@ -335,7 +372,8 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     private fun setFontSize(size: Int) {
         currentTextSize = size.coerceIn(10, 24)
         terminalView.setTextSize(currentTextSize)
-        fontLabel.text = "${currentTextSize}sp"
+        fontLabel.text = currentTextSize.toString() + "sp"
+        fontLabel.contentDescription = "当前终端字体大小 " + currentTextSize + "sp"
         terminalView.post { terminalView.updateSize() }
     }
 
@@ -365,7 +403,7 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
             setBackgroundColor(Ui.SURFACE_CONTAINER_HIGH)
             isHorizontalScrollBarEnabled = false
             addView(bar)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
         }
     }
 
@@ -373,7 +411,7 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
         val isCtrl = label.startsWith("CTRL")
         return TextView(this).apply {
             text = label
-            textSize = 11f
+            textSize = 13f
             gravity = Gravity.CENTER
             if (isCtrl) {
                 // CTRL 组合键高亮：品牌色描边文字，一眼区分
@@ -381,9 +419,10 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
                 background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.BRAND, 0x1F), 8)
             } else {
                 setTextColor(Ui.TEXT_PRIMARY)
-                background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.SURFACE_CONTAINER_HIGHEST, 0xE0), 8)
+                background = Ui.rounded(this@TerminalActivity, Ui.withAlpha(Ui.SURFACE_CONTAINER_HIGHEST, 0xFF), 10)
             }
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(12), 0, dp(12), 0)
+            contentDescription = if (isCtrl) label else "输入符号 " + label
             setOnClickListener {
                 terminalView.requestFocus()
                 runCatching { session?.write(ch) }

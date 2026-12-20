@@ -14,20 +14,17 @@
  *      shim 顶替（模块 import 期，插件通道无法介入）；
  *   2) @deepseek-ai/dsh-attachment-local 视觉链路 v4：SELinux 禁 link(2)、FUSE
  *      上 fsync 失败的运行时行为修复（fs 兼容层不覆盖 CJS 盲区，只能改源）；
- *   3) @deepseek-ai/dsh-llm-pi-ai sendAttribution：dsh-provider-headers 内置
- *      插件的「关闭归因 UA」依赖该 schema 字段，上游明确注释
- *      “omission cannot suppress attribution”，在官方提供抑制缝隙前保留；
- *   4) sandbox-windows-acl 的 koffi 布局断言禁用（防御性，koffi 已被顶替）；
- *   5) WebView/旧 Chrome AbortSignal.timeout polyfill——仅当前端产物确实引用
+ *   3) sandbox-windows-acl 的 koffi 布局断言禁用（防御性，koffi 已被顶替）；
+ *   4) WebView/旧 Chrome AbortSignal.timeout polyfill——仅当前端产物确实引用
  *      该 API 时才注入（rc.2 前端与全部内置插件 client 均无引用，自动跳过，
  *      不再无条件改写 dist/index.html；引导期早于 app bundle，插件无法替代）；
- *   6) @vscode/ripgrep 解析器 Android 回退（import 期解析，优先 Termux 原生 rg）；
- *   7) dsh-fs-local chmod 对 FUSE 的 EACCES/EPERM 容错（原子写内部路径，
+ *   5) @vscode/ripgrep 解析器 Android 回退（import 期解析，优先 Termux 原生 rg）；
+ *   6) dsh-fs-local chmod 对 FUSE 的 EACCES/EPERM 容错（原子写内部路径，
  *      无插件缝隙）。
  *
  * 已移除（详见审计文档）：
- *   - apiproxy WEB_SETTINGS_NAMESPACES += vision（上游已无该常量，
- *     dsh-vision 改经 settings 服务自行注册命名空间）；
+ *   - apiproxy WEB_SETTINGS_NAMESPACES += vision（上游已无该常量，过时的
+ *     dsh-vision 设置补丁已随插件退役一并清除）；
  *   - dsh-sandbox/-local "/tmp"→TMPDIR（上游 writableRoots 已原生并入
  *     os.tmpdir()，启动器导出 TMPDIR 即可）；
  *   - directory-picker-browse SD Card 条目（由内置插件
@@ -122,8 +119,8 @@ const PSTUB = 'Y29uc3R7RXZlbnRFbWl0dGVyfT1yZXF1aXJlKCdldmVudHMnKTtjbGFzcyBGIGV4d
 /* dsh-launcher android stub fix (2026-08-19): the old stub returned itself for
  * every property INCLUDING `then`, which made the proxy accidentally thenable:
  * `await sharp(...)` invoked p.then(resolve,reject), the apply trap swallowed
- * the callbacks, and the promise never settled — dsh-vision / any image
- * attachment path hung the session forever. Now `then/catch/finally` return
+ * the callbacks, and the promise never settled — image attachment paths
+ * hung the session forever. Now `then/catch/finally` return
  * undefined (await resolves to the proxy), so decode paths fail fast with a
  * normal error instead of hanging. */
 const SHARP_STUB = 'Y29uc3QgcD1uZXcgUHJveHkoZnVuY3Rpb24oKXt9LHtnZXQ6KHQsayk9PihrPT09U3ltYm9sLnRvUHJpbWl0aXZlKT8oKT0+MDooaz09PSd0aGVuJ3x8az09PSdjYXRjaCd8fGs9PT0nZmluYWxseScpP3VuZGVmaW5lZDpwLGFwcGx5OigpPT5wLGNvbnN0cnVjdDooKT0+cH0pO21vZHVsZS5leHBvcnRzPXA7bW9kdWxlLmV4cG9ydHMuZGVmYXVsdD1wOw==';
@@ -142,6 +139,26 @@ try {
   if (p) { writeFileSync(p, Buffer.from(PSTUB, 'base64')); log('node-pty stub ok: ' + p); }
   else log('node-pty: not found, skip');
 } catch (e) { log('WARN node-pty: ' + e.message); }
+
+// 0.3 起 @deepseek-ai/dsh-app-boot 通过 node-addon-require-builtin 读取 Node 内部模块，
+// 该包没有 android-arm64 预编译产物。启动命令已带 --expose-internals，这里改用
+// require('internal/...')；保持原 CJS API（requireBuiltin / isAllowedInternalId /
+// getBindingInfo 及 default）。
+const REQUIRE_BUILTIN_SHIM = [
+  "'use strict';",
+  "const allowed = (id) => typeof id === 'string' && id.startsWith('internal/');",
+  "function requireBuiltin(id) { if (!allowed(id)) throw new Error('not an internal module: ' + id); return require(id); }",
+  "function isAllowedInternalId(id) { return allowed(id); }",
+  "function getBindingInfo() { return { backend: 'js-expose-internals', platform: process.platform, arch: process.arch, node: process.version }; }",
+  "const api = { requireBuiltin, isAllowedInternalId, getBindingInfo };",
+  "module.exports = { ...api, default: api };",
+  "",
+].join('\n');
+try {
+  const p = findPkg('node-addon-require-builtin', 'lib/index.js');
+  if (p) { writeFileSync(p, REQUIRE_BUILTIN_SHIM); log('require-builtin JS shim ok: ' + p); }
+  else log('require-builtin: not found, skip');
+} catch (e) { log('WARN require-builtin shim: ' + e.message); }
 
 try {
   /* Android 无 libvips：写入纯 JS 兼容层 _dshshim.cjs（PNG 全解码 + 头部探测），
@@ -179,40 +196,18 @@ try {
 
 
 
-  /* v4 视觉链路配套（dsh-launcher-android-att-vision-v4），在 v3 基础上加两道保险：
-     1) syncDirectory 改用「函数签名 + 花括号配平」定位完整函数体，不再依赖后继注释锚点，
-        对任何上游结构（干净 / v2 残缺 / v3 已改）都能精确切出整个函数；
-     2) 写入前先用 node --check 校验临时文件语法，校验失败则放弃写盘（防止再毒化）。
-     v4 同时自愈 v2 遗留的孤儿 finally / 孤儿 publishCopied 调用。 */
+  /* attachment-local 0.3 Android 兼容：旧版的 link/publishCopied 锚点已不存在，0.3 的
+     publishStagedObject / publishImmutableAlias 直接调用 node:fs/promises 的 link；
+     Android SELinux 的 EACCES 由 fs-promises-compat.mjs 全局 link 覆写处理（命名与默认导入均覆盖），
+     这里不再改业务函数。只保留目录 fsync 容错：FUSE/内核可能对目录 handle.sync() 返回 EINVAL/EBADF。 */
   try {
     const attLocal = findPkg('@deepseek-ai/dsh-attachment-local', 'lib/index.js');
     if (!attLocal) {
-      log('attachment-local: not found, skip vision patch');
-    } else if (readFileSync(attLocal, 'utf8').includes('dsh-launcher-android-att-vision-v4')) {
-      log('attachment-local vision patch already applied');
+      log('attachment-local: not found, skip syncDirectory patch');
     } else {
       let src = readFileSync(attLocal, 'utf8');
-
-      /* 自愈前置：若当前文件本身语法已损坏（v2/v3 毒化），先尝试用括号配平
-         重建 syncDirectory 区域，再继续标准补丁；重建失败则放弃写盘并提示。 */
-      const checkCurrent = (function () {
-        const tmp2 = attLocal + '.v4cur.mjs';
-        try {
-          writeFileSync(tmp2, src);
-          const r2 = spawnSync(process.execPath, ['--check', tmp2], { timeout: 15000, encoding: 'utf8' });
-          return r2.status === 0;
-        } catch (e) {
-          return true; /* spawnSync 不可用时假定当前文件可用，走标准流程 */
-        } finally {
-          try { unlinkSync(tmp2); } catch {}
-        }
-      })();
-      if (!checkCurrent) log('attachment-local v4: current file syntax broken, attempting repair');
-
-      /* 用括号配平定位 syncDirectory 完整函数体：从函数签名起，逐字符累计 { }，
-         深度归零时即函数结束。兼容体内任意注释/嵌套，不依赖后继锚点。 */
       const SYNC_START = 'async function syncDirectory(path) {';
-      let si = src.indexOf(SYNC_START);
+      const si = src.indexOf(SYNC_START);
       let se = -1;
       if (si !== -1) {
         let depth = 0;
@@ -223,180 +218,43 @@ try {
         }
       }
       const seg = si !== -1 && se > si ? src.slice(si, se) : '';
-      if (seg && seg.length <= 4096 && seg.includes('handle')) {
-        src = src.slice(0, si) + [
-          'async function syncDirectory(path) {',
-          '\tif (process.platform === "win32") return;',
-          '\tlet handle;',
-          '\ttry {',
-          '\t\thandle = await open(path, constants.O_RDONLY);',
-          '\t} catch (error) {',
-          '\t\tif (error && (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOENT" || error.code === "ENOTDIR")) return;',
-          '\t\tthrow error;',
-          '\t}',
-          '\ttry { await handle.sync(); } catch (error) { await handle.close().catch(() => {}); if (process.platform === "android") return; throw error; }',
-          '\tawait handle.close().catch(() => {});',
-          '}'
-        ].join('\n') + '\n' + src.slice(se);
-      } else {
-        log('WARN vision patch v4: syncDirectory segment not located, leave as-is');
-      }
-
-      /* 清理 v2 毒化残留：syncDirectory 之后可能残留孤立的 `} finally { ... }` 块
-         （v2 正则替换半个函数留下的），它们会造成语法错误。用非贪婪正则删除
-         syncDirectory 结尾 } 之后、下一个 /** 注释之前的孤儿 finally 块。 */
-      const orphanRe = /\n[ \t]*finally \{[\s\S]*?\n\t\}(?=\n[ \t]*\/\* v8 ignore|\n[ \t]*\/\*\*|\n[ \t]*\/\/)/;
-      const orphanMatch = orphanRe.exec(src);
-      if (orphanMatch) {
-        log('attachment-local v4: removing orphan finally block: ' + JSON.stringify(orphanMatch[0].slice(0, 60)));
-        src = src.replace(orphanRe, '');
-      }
-      /* v2 毒化的另一半残留：孤儿 finally 之后的 v8-ignore-stop 注释 + 孤儿 }，
-         它们会让后续函数（ensureDurableHome）的括号失衡。同样在下一个 /** 前删除。 */
-      const orphanCloseRe = /\n[ \t]*\/\* v8 ignore stop \*\/\n[ \t]*\}(?=\n[ \t]*\/\*\*)/;
-      const orphanClose = orphanCloseRe.exec(src);
-      if (orphanClose) {
-        log('attachment-local v4: removing orphan close brace: ' + JSON.stringify(orphanClose[0].slice(0, 60)));
-        src = src.replace(orphanCloseRe, '');
-      }
-
-      /* link 发布回退：SELinux 拒绝应用 uid 的 link(2)、sdcard FUSE 不支持硬链接。
-         helper 与调用点成对落地，标记写在 helper 头部（保证与文件共存亡）。
-         兼容 v2 毒化残留：调用点已被改写为 publishCopied 但定义从未插入时，
-         先还原调用点，再按标准流程安装。 */
-      if (!src.includes('async function publishCopied(temporary, target, sha256)')) {
-        const v2Call = 'await publishCopied(temporary, target, sha256);';
-        const defAnchor = '/**\n* Publish one already verified normalized image';
-        const di = src.indexOf(defAnchor);
-        if (src.includes(v2Call)) {
-          src = src.replace(v2Call, 'await link(temporary, target);');
-          log('vision patch v3: restored v2-orphaned publishCopied call');
-        }
-        const ci = src.indexOf('await link(temporary, target);');
-        if (di === -1 || ci === -1 || ci < di) {
-          /* 锚点缺失或顺序异常（上游结构变化）：宁可跳过也不误插 */
-          log('WARN vision patch v3: link anchors unusable (call=' + (ci !== -1) + ',def=' + (di !== -1) + ')');
+      if (seg.length > 0 && seg.length <= 4096 && seg.includes('handle')) {
+        if (seg.includes('dsh-launcher-android-att-vision-v5') || seg.includes('process.platform === "android"')) {
+          log('attachment-local syncDirectory: already Android-compatible');
         } else {
-          const helper = [
-            '/** dsh-launcher-android-att-vision-v4: link 优先；SELinux/FUSE 环境回退 copy，',
-            '* 复制中途失败清理半写 target 防止内容寻址路径被毒化。 */',
-            'async function publishCopied(temporary, target, sha256) {',
+          const next = [
+            'async function syncDirectory(path) {',
+            '\t/* dsh-launcher-android-att-vision-v5: directory fsync is best-effort on Android FUSE. */',
+            '\tif (process.platform === "win32") return;',
+            '\tlet handle;',
             '\ttry {',
-            '\t\tawait link(temporary, target);',
-            '\t\treturn;',
-            '\t} catch (linkError) {',
-            '\t\tconst code = linkError instanceof Error && "code" in linkError ? linkError.code : void 0;',
-            '\t\tif (code === "EEXIST") {',
-            '\t\t\tif (digest$1(new Uint8Array(await readFile(target))) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");',
-            '\t\t\treturn;',
-            '\t\t}',
-            '\t\tif (!(code === "EACCES" || code === "EPERM" || code === "ENOSYS" || code === "EXDEV")) throw linkError;',
-            '\t\ttry { await copyFile(temporary, target); } catch (copyError) {',
-            '\t\t\tawait unlink(target).catch(() => {});',
-            '\t\t\tthrow copyError;',
-            '\t\t}',
-            '\t\tif (digest$1(new Uint8Array(await readFile(target))) !== sha256) {',
-            '\t\t\tawait unlink(target).catch(() => {});',
-            '\t\t\tthrow new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");',
-            '\t\t}',
+            '\t\thandle = await open(path, constants.O_RDONLY);',
+            '\t} catch (error) {',
+            '\t\tif (error && (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOENT" || error.code === "ENOTDIR")) return;',
+            '\t\tthrow error;',
             '\t}',
-            '}'
+            '\ttry { await handle.sync(); } catch (error) { await handle.close().catch(() => {}); if (process.platform === "android") return; throw error; }',
+            '\tawait handle.close().catch(() => {});',
+            '}',
           ].join('\n');
-          /* 上游未导入 copyFile，回退分支需要；锚定 fs/promises 导入语句精确追加 */
-          if (!src.includes('copyFile')) {
-            const impA = '} from "node:fs/promises";';
-            if (src.includes(impA)) src = src.replace(impA, ', copyFile' + impA);
-            else log('WARN vision patch v4: fs/promises import anchor miss');
-          }
-          /* 先改写调用点、后插入 helper（用字符串替换，不用索引切片，避免索引错位）：
-             helper 内部同样含 await link 字面量，先插后换会把 helper 自身改写成递归调用。 */
-          const patched = src.replace('await link(temporary, target);', 'await publishCopied(temporary, target, sha256);');
-          if (patched === src) {
-            log('WARN vision patch v4: link call rewrite miss');
-          } else {
-            src = patched;
-            src = src.replace(defAnchor, helper + '\n' + defAnchor);
-            log('vision patch v4: publishCopied installed');
-          }
+          const candidate = src.slice(0, si) + next + '\n' + src.slice(se);
+          const tmpPath = attLocal + '.sync-check.mjs';
+          let syntaxOk = false;
+          try {
+            writeFileSync(tmpPath, candidate);
+            const r = spawnSync(process.execPath, ['--check', tmpPath], { timeout: 15000, encoding: 'utf8' });
+            syntaxOk = r.status === 0;
+            if (!syntaxOk) log('WARN attachment-local sync: syntax check failed: ' + (r.stderr || '').slice(0, 300));
+          } catch (e) { log('WARN attachment-local sync: check unavailable: ' + e.message); }
+          finally { try { unlinkSync(tmpPath); } catch {} }
+          if (syntaxOk) { writeFileSync(attLocal, candidate); log('attachment-local syncDirectory: Android fsync fallback applied'); }
         }
-      }
-
-      /* 写入前语法自检：写临时文件 + node --check，失败则放弃写盘（防止再毒化）。
-         ESM 文件 node --check 会校验语法；若 spawnSync 不可用则降级为括号配平检查。 */
-      const tmpPath = attLocal + '.v4check.mjs';
-      let syntaxOk = false;
-      try {
-        writeFileSync(tmpPath, src);
-        const r = spawnSync(process.execPath, ['--check', tmpPath], { timeout: 15000, encoding: 'utf8' });
-        if (r.status === 0) syntaxOk = true;
-        else log('WARN attachment-local v4 syntax check FAILED: ' + (r.stderr || '').slice(0, 300));
-      } catch (e) {
-        log('WARN attachment-local v4 syntax check unavailable: ' + e.message);
-      } finally {
-        try { unlinkSync(tmpPath); } catch {}
-      }
-      if (syntaxOk) {
-        /* 若 helper 已存在但标记是旧版本（v2/v3 遗留），升级标记保证幂等短路生效 */
-        if (src.includes('att-vision-v3') || src.includes('att-vision-v2') || src.includes('att-vision-v1')) {
-          src = src.replace(/att-vision-v[123]/g, 'att-vision-v4');
-        }
-        writeFileSync(attLocal, src);
-        log('attachment-local vision patch v4 applied: ' + attLocal);
       } else {
-        log('WARN attachment-local vision patch v4: syntax check failed, file NOT modified: ' + attLocal);
+        log('WARN attachment-local sync: syncDirectory segment not located, leave as-is');
       }
     }
-  } catch (e) { log('WARN attachment-local vision: ' + e.message); }
+  } catch (e) { log('WARN attachment-local sync: ' + e.message); }
 
-/* apiproxy WEB_SETTINGS_NAMESPACES += vision 补丁已移除（v4.10 审计）：
- * 上游 0.1.x 已无该常量，补丁永远命中 "pattern not found, skip" 死分支；
- * dsh-vision 现通过 @deepseek-ai/dsh-settings 的 settingsNamespace('vision')
- * 直接注册设置命名空间，无需 api 网关白名单。 */
-
-try {
-  // dsh-provider-headers: sendAttribution=false 时不再强制注入 deepseek-harness User-Agent
-  const pi = findPkg('@deepseek-ai/dsh-llm-pi-ai', 'lib/index.js');
-  if (pi) {
-    let src = readFileSync(pi, 'utf8');
-    const marker = 'sendAttribution: z.boolean().default(true)';
-    if (!src.includes(marker)) {
-      let out = src;
-      out = out.replace(
-        /sendAttribution: z\.boolean\(\)\.optional\(\),/,
-        'sendAttribution: z.boolean().default(true),'
-      );
-      out = out.replace(
-        /headers: z\.dict\(z\.string\(\)\),/,
-        'headers: z.dict(z.string()),\n\tsendAttribution: z.boolean().default(true),'
-      );
-      out = out.replace(
-        /function requestHeaders\(headers\) \{/,
-        'function requestHeaders(headers, sendAttribution = true) {'
-      );
-      out = out.replace(
-        /function requestHeaders\(headers, sendAttribution = true\) \{\n(\s*)const attribution = attributionHeaders\(\);/,
-        (m, indent) => m.replace(
-          'const attribution = attributionHeaders();',
-          `if (sendAttribution === false) return { ...(headers ?? {}) };\n${indent}const attribution = attributionHeaders();`
-        )
-      );
-      out = out.replace(
-        /headers: requestHeaders\(profile\.headers\)/,
-        'headers: requestHeaders(profile.headers, profile.sendAttribution)'
-      );
-      if (out !== src) {
-        writeFileSync(pi, out);
-        log('llm-pi-ai sendAttribution support patched: ' + pi);
-      } else {
-        log('llm-pi-ai sendAttribution pattern not found, skip');
-      }
-    } else {
-      log('llm-pi-ai sendAttribution already patched');
-    }
-  } else {
-    log('llm-pi-ai: not found, skip');
-  }
-} catch (e) { log('WARN llm-pi-ai sendAttribution: ' + e.message); }
 
 try {
   const w = findPkg('@deepseek-ai/dsh-sandbox-windows-acl', 'lib') || findPkg('@deepseek-ai/dsh-sandbox-windows-acl', 'lib/index.js');
@@ -467,32 +325,6 @@ try {
   }
 } catch (e) { log('WARN index shim: ' + e.message); }
 
-try {
-  // CodeBuddy 共存 Provider 的编辑布局：settings-models 客户端按命名空间白名单
-  // 选择 Provider 编辑器布局（layoutOf：llm-deepseek→deepseek、llm-pi-ai→pi-ai，
-  // 其余→unknown）。unknown 布局只渲染“高级提示”且保存按钮永久禁用，卡片无法
-  // 填写/保存。dsh-llm-codebuddy 内置插件以独立命名空间 llm-codebuddy 与内置
-  // llm-pi-ai 共存（互不抢占 settings 注册），必须让客户端把它按 pi-ai 布局渲染。
-  // 必须留在引导期脚本里：layoutOf 是编译产物内的闭包函数，client 插件通道改不到。
-  const smClient = findPkg('@deepseek-ai/dsh-client-ui-settings-models', 'lib/client.js');
-  if (smClient && existsSync(smClient)) {
-    let smSrc = readFileSync(smClient, 'utf8');
-    if (smSrc.includes('llm-codebuddy") return "pi-ai"')) {
-      log('settings-models codebuddy layout already patched');
-    } else if (smSrc.includes('if (ns === "llm-pi-ai") return "pi-ai";')) {
-      smSrc = smSrc.replace(
-        'if (ns === "llm-pi-ai") return "pi-ai";',
-        'if (ns === "llm-pi-ai") return "pi-ai";\n\t\t\tif (ns === "llm-codebuddy") return "pi-ai";'
-      );
-      writeFileSync(smClient, smSrc);
-      log('settings-models codebuddy layout patched (llm-codebuddy -> pi-ai)');
-    } else {
-      log('WARN settings-models layoutOf pattern not found, skip (dsh 升级后需核对)');
-    }
-  } else {
-    log('settings-models client not found, skip codebuddy layout patch');
-  }
-} catch (e) { log('WARN codebuddy layout patch: ' + e.message); }
 
 try {
   // @vscode/ripgrep：Android 没有 @vscode/ripgrep-android-arm64 平台包，

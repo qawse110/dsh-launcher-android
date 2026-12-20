@@ -43,8 +43,17 @@ object DshFlow {
 
     const val WEB_PORT = 3080
 
-    /** dsh 本体钉死版本：普通安装始终装这个精确版本（DSH_TAG 可被 UI/回滚显式覆盖）。 */
-    const val PINNED_DSH_TAG = "0.1.1-rc.1"
+    /** 兼容旧调用点；实际版本由 asset dsh-runtime.json 单一来源提供。 */
+    fun pinnedDshTag(ctx: Context): String = DshRuntimeSpec.get(ctx).dshVersion
+
+    private fun bundleKey(ctx: Context): String {
+        val spec = DshRuntimeSpec.get(ctx)
+        return "${AssetSync.apkVersion(ctx)}:${spec.dshVersion}:r${spec.adapterRevision}"
+    }
+
+    /** 本次安装的 APK 是否尚未完成对应运行时/内置插件的完整装配（冷启动据此优先升级）。 */
+    fun isRuntimeBundlePending(ctx: Context): Boolean =
+        MarkerStore.get(ctx, "runtime-bundle-applied") != bundleKey(ctx)
 
     /** 统一日志文件名（files/logs/ 下，见 [FileLog]）。 */
     const val FLOW_LOG = "flow.log"
@@ -69,7 +78,17 @@ object DshFlow {
     fun isInstalled(ctx: Context): Boolean = dshCli(ctx).exists()
 
     /** dsh web 是否已在运行（HTTP 真正可访问）。 */
-    fun isWebUp(): Boolean = httpResponds(WEB_PORT)
+    /**
+     * 端口有 HTTP 响应且（提供 ctx 时）监听者不是其他 uid，才视为本启动器的服务在运行。
+     * 不传 ctx 的旧调用保持纯探测语义；界面与冷启动路由传入 ctx 防止误认其他应用。
+     */
+    fun isWebUp(ctx: Context? = null): Boolean {
+        if (!httpResponds(WEB_PORT)) return false
+        if (ctx == null) return true
+        return runCatching {
+            PortConflictGuard.foreignListenersOnDevice(WEB_PORT, android.os.Process.myUid().toLong()).isEmpty()
+        }.getOrDefault(true)
+    }
 
     /**
      * 异步执行启动流程。同一时刻只允许一个流程（幂等）。
@@ -163,8 +182,12 @@ object DshFlow {
             }
         }
 
-        // 安装+启动模式且 dsh 已安装：快速启动，跳过 npm 更新/插件装配/Termux 全量准备
-        if (mode == Mode.INSTALL_AND_START && !forceFullInstall && isInstalled(ctx)) {
+        // 仅当本次 APK 的运行时规格已走过一次完整装配，才允许快速启动；
+        // 这样旧 APK 留下的同版本/旧版本都会重新装配新内置插件，而用户回滚后的后续启动不会被强迫重升。
+        val runtimeSpec = DshRuntimeSpec.get(ctx)
+        val bundleKey = bundleKey(ctx)
+        val bundleApplied = !isRuntimeBundlePending(ctx)
+        if (mode == Mode.INSTALL_AND_START && !forceFullInstall && isInstalled(ctx) && bundleApplied) {
             fl(">> 快速启动：已安装 dsh v${DshUpdater.currentVersion(ctx)}，跳过 npm/插件装配…")
             return if (quickStartWeb(ctx, nodeDir, dshPrefix, ::fl)) {
                 fl("OK 快速启动完成 (http://127.0.0.1:$WEB_PORT)")
@@ -197,6 +220,9 @@ object DshFlow {
         try {
             ctx.assets.open("install-dsh.mjs").use { input ->
                 installScript.outputStream().use { output -> input.copyTo(output) }
+            }
+            ctx.assets.open("dsh-runtime.json").use { input ->
+                File(ctx.filesDir, "dsh-runtime.json").outputStream().use { output -> input.copyTo(output) }
             }
         } catch (t: Throwable) {
             fl("FAIL 2/4 assets copy install-dsh.mjs: ${t.message}")
@@ -236,14 +262,14 @@ object DshFlow {
         var attempt = 0
         while (attempt < 2) {
             attempt++
-            // dsh 本体版本钉死为 0.1.1-rc.1（仅 UI 显式选择 tag 时才覆盖）
+            // dsh 本体版本来自 dsh-runtime.json（仅 UI 显式选择 tag 时才覆盖）
+            val pinnedTag = pinnedDshTag(ctx)
             val tag = ctx.getSharedPreferences(AppState.Prefs.CONSOLE, Context.MODE_PRIVATE)
-                .getString("dsh_install_tag", "0.1.1-rc.1") ?: "0.1.1-rc.1"
+                .getString("dsh_install_tag", pinnedTag) ?: pinnedTag
             // 回滚重装（tag=精确旧版本）显式跳过基线记录：此时要回到的就是基线本身，
             // 记录会把它覆盖成回滚目标——此前行为正确只是靠 afterInstall 的 cur==prev
             // 分支兜底，这里把语义显式化。
-            // 注意：钉死的默认版本 0.1.1-rc.1 也是精确版本，但它不是回滚 attempt。
-            val isRollbackAttempt = tag != "latest" && tag != "next" && tag != PINNED_DSH_TAG
+            val isRollbackAttempt = tag != "latest" && tag != "next" && tag != pinnedTag
             if (isRollbackAttempt) {
                 fl("  回滚重装 attempt：保持原基线，不重新记录")
             } else {
@@ -253,8 +279,8 @@ object DshFlow {
             }
 
             fl(">> 3/4 官方 npm 安装/更新 dsh + dsh plugin 装配内置插件…")
-            if (tag != "latest" && tag != PINNED_DSH_TAG) fl("  （安装 dist-tag=$tag 预发布/回滚线）")
-            else if (tag == PINNED_DSH_TAG) fl("  （dsh 版本钉死：$tag）")
+            if (tag != "latest" && tag != pinnedTag) fl("  （安装 dist-tag=$tag 预发布/回滚线）")
+            else if (tag == pinnedTag) fl("  （dsh 版本钉死：$tag）")
             val installEnv = mapOf(
                 "HOME" to ctx.filesDir.absolutePath,
                 "NODE_BIN" to "$nodeDir/bin/node",
@@ -265,6 +291,7 @@ object DshFlow {
                 "DSH_PLUGINS_DIR" to pluginsDir.absolutePath,
                 "DSH_EXTRA_PLUGINS_SRC" to extraPluginsDir.absolutePath,
                 "DSH_TAG" to tag,
+                "DSH_RUNTIME_SPEC" to File(ctx.filesDir, "dsh-runtime.json").absolutePath,
                 "DSH_APK_VER" to apkVer.toString()
             )
             val installExit = exec(ctx, "$nodeDir/bin/node ${installScript.absolutePath}", installEnv) { fl(it) }
@@ -279,6 +306,10 @@ object DshFlow {
             }
             DshUpdater.afterInstall(ctx, ::fl)
             fl("OK 3/4 dsh + builtin plugins installed")
+
+            // 3.2/4 首装可选在线插件：仅在用户确认过 pending 时执行；失败不回滚已成功的基础安装。
+            // 放在 Android stub 之前，在线安装若更新了依赖，随后的兼容补丁仍会作用于最终产物。
+            PreinstallManager.runPending(ctx, nodeDir, installEnv, ::fl, onState)
 
             fl(">> 3.5/4 Android 兼容修复…")
             val stubScript = File(ctx.filesDir, "stub-dsh.mjs")
@@ -307,12 +338,20 @@ object DshFlow {
             if (mode == Mode.INSTALL_ONLY) {
                 fl("OK 安装/更新完成（未启动 web，可随时一键启动）")
                 onState?.invoke("安装完成")
+                MarkerStore.put(ctx, "runtime-bundle-applied", bundleKey)
                 startKeepAlive(ctx)
                 return true
             }
 
             fl(">> 4/4 校验 dsh web…")
+            // 全量装配后必须让新进程接管：旧 APK 的 Web 即使还存活也不能沿用旧代码。
+            if (isPortListening(WEB_PORT)) {
+                fl(">> 关闭旧 Web 进程以加载新装配…")
+                killAllNode(ctx, ::fl)
+                Thread.sleep(1500)
+            }
             if (startDshWeb(ctx, nodeDir, dshPrefix, ::fl)) {
+                MarkerStore.put(ctx, "runtime-bundle-applied", bundleKey)
                 fl("OK 4/4 dsh web started (http://127.0.0.1:$WEB_PORT)")
                 DshUpdater.noteSuccessfulBoot(ctx, ::fl)
                 onState?.invoke("运行中")
@@ -375,11 +414,14 @@ object DshFlow {
 
     /**
      * Android 兼容修复（stub-dsh.mjs）按版本只跑一次：
-     * marker 记录「APK 版本 + dsh 版本」，两者都没变则跳过（省 2~5 秒启动时间）。
+     * marker 记录「APK 版本 + dsh 版本 + 适配层 revision + stub 内容哈希」；
+     * 任一变化都会重跑，避免修了兼容脚本却被旧 marker 静默跳过。
      */
     private fun runAndroidStubOnce(ctx: Context, nodeDir: File, dshPrefix: File, stubScript: File, fl: (String) -> Unit) {
         val apkVer = AssetSync.apkVersion(ctx)
-        val expected = "apk:$apkVer|dsh:${DshUpdater.currentVersion(ctx)}"
+        val spec = DshRuntimeSpec.get(ctx)
+        val stubHash = stubScript.readBytes().contentHashCode()
+        val expected = "apk:$apkVer|dsh:${DshUpdater.currentVersion(ctx)}|adapter:${spec.adapterRevision}|stub:$stubHash"
         if (MarkerStore.get(ctx, "stub-applied") == expected) {
             fl(">> Android 兼容修复已应用（$expected），跳过 stub")
             return
@@ -426,6 +468,14 @@ object DshFlow {
         // 残留（端口被占但 web 不响应）视为脏状态，先清理再重启。
         // （v4.9.1 起移除「环境代次」检测：衔接版 v4.9.0 已让全部存量进程完成迁移）
         if (isPortListening(WEB_PORT)) {
+            // 端口固定为 3080：若监听者属于其他 uid，本应用无法终止它，也不是本应用的 dsh。
+            // 不能把 HTTP 有响应误判成启动成功，否则 WebView 会带着自己的 token 访问别人的服务。
+            val foreign = runCatching { PortConflictGuard.foreignListenersOnDevice(WEB_PORT, android.os.Process.myUid().toLong()) }.getOrDefault(emptyList())
+            if (foreign.isNotEmpty()) {
+                onLog("✗ 本地端口 $WEB_PORT 正被另一个应用占用，不是本启动器的 dsh 服务。")
+                onLog("  请先停止其他使用端口 $WEB_PORT 的应用（如另一款 DSH 启动器），再返回重试。")
+                return false
+            }
             if (waitForWebReady(ctx, 5_000, onLog)) {
                 onLog(">> dsh web 已在运行 (http://127.0.0.1:$WEB_PORT)")
                 return true
@@ -438,14 +488,16 @@ object DshFlow {
         File(ctx.filesDir, "tmp").mkdirs()
         val launcher = webLauncherFile(ctx)
         launcher.parentFile?.mkdirs()
-        val nodeCmd = "${nodeDir.absolutePath}/bin/node --expose-internals --import ${ctx.filesDir.absolutePath}/fs-register.mjs ${cli.absolutePath} web"
+        // 0.3 起 web 默认主动拉起系统浏览器，嵌入式 WebView 启动器不需要；--no-open 关闭。
+        val nodeCmd = "${nodeDir.absolutePath}/bin/node --expose-internals --import ${ctx.filesDir.absolutePath}/fs-register.mjs ${cli.absolutePath} web --no-open"
         val tpl = runCatching { ctx.assets.open(WEB_LAUNCHER_TPL).use { it.readBytes().toString(Charsets.UTF_8) } }
             .getOrElse {
                 onLog("WARN: 启动脚本模板缺失，回退内置模板")
                 DEFAULT_WEB_LAUNCHER_TPL
             }
         launcher.writeText(
-            tpl.replace("@EXPORTS@", TermuxEnv.webProcessExports(ctx, nodeDir)
+            tpl.replace("\r\n", "\n")
+                .replace("@EXPORTS@", TermuxEnv.webProcessExports(ctx, nodeDir)
                 .joinToString("") { (k, v) -> "export $k=$v\n" })
                 .replace("@HOME@", ctx.filesDir.absolutePath)
                 .replace("@NODE_CMD@", nodeCmd)
@@ -519,14 +571,18 @@ object DshFlow {
         File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "dsh-web.sh")
 
     /** 检测本机端口是否已有监听（用于幂等启动）。 */
+    /**
+     * 用 TCP connect 判断是否真的有进程监听。
+     * 旧实现用 bind 探测，会把已退出进程留下的 TIME_WAIT 误报为占用，导致每次
+     * 快速重启都白等 5 秒再清理；connect 收到 RST 时立即返回 false，少约 7 秒。
+     */
     fun isPortListening(port: Int): Boolean = try {
-        java.net.ServerSocket().use { s ->
-            s.reuseAddress = false
-            s.bind(java.net.InetSocketAddress("127.0.0.1", port))
-            false
+        java.net.Socket().use { s ->
+            s.connect(java.net.InetSocketAddress("127.0.0.1", port), 250)
+            true
         }
     } catch (e: java.io.IOException) {
-        true
+        false
     }
 
     /** 轮询等待 dsh web 的 HTTP 真正可访问，超时后打印 web 日志尾部。
@@ -559,13 +615,31 @@ object DshFlow {
             conn.connectTimeout = 800
             conn.readTimeout = 800
             conn.requestMethod = "GET"
-            conn.responseCode in 200..399
+            // 0.3 起无启动 token 的根路径返回 401（认证页），说明 HTTP 服务已就绪。
+            conn.responseCode in 200..499
         } catch (e: Exception) {
             false
         } finally {
             // disconnect 必须放 finally：responseCode 抛异常时连接也要释放
             runCatching { conn.disconnect() }
         }
+    }
+
+    /** 新版 Web 进程每次启动生成临时 token，入口 URL 会写入 web.log；供 WebView 首次认证换 cookie。 */
+    fun webEntryUrl(ctx: Context): String {
+        val base = "http://127.0.0.1:$WEB_PORT"
+        val marker = "/?token="
+        return try {
+            val log = File(FileLog.dir(ctx), WEB_LOG).readText()
+            // 取最后一次公告：进程重启后旧 token 失效。
+            val idx = log.lastIndexOf(marker)
+            if (idx < 0) base else {
+                val token = log.substring(idx + marker.length).takeWhile {
+                    it.isLetterOrDigit() || it == '-' || it == '_' || it == '='
+                }
+                if (token.isEmpty()) base else base + marker + token
+            }
+        } catch (_: Throwable) { base }
     }
 
     private fun appendLogTail(file: File, maxLines: Int, onLog: (String) -> Unit) {

@@ -42,6 +42,11 @@
         </activity>
 
         <activity
+            android:name=".ui.PreinstallActivity"
+            android:exported="false"
+            android:label="选择预装插件" />
+
+        <activity
             android:name=".ui.WebViewActivity"
             android:exported="true"
             android:launchMode="singleTask"

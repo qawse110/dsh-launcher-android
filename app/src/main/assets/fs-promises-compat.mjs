@@ -24,7 +24,7 @@ export async function link(oldPath, newPath) {
     await orig.link(oldPath, newPath);
     return;
   } catch (e) {
-    if (e && e.code !== 'EACCES') throw e;
+    if (!e || !['EACCES', 'EPERM', 'ENOSYS', 'EXDEV'].includes(e.code)) throw e;
     compatLinkCount++;
     // 独占占位裁决并发：内核级保证同一 newPath 只有一方成功
     let fh;
@@ -40,3 +40,7 @@ export async function link(oldPath, newPath) {
     try { await copyFile(newPath, oldPath); } catch {}
   }
 }
+
+// Node 24 的 ESM CJS 互操作会读取默认导出；默认导出也必须带 Android 的 link
+// 覆写，否则 import fsPromises from 'node:fs/promises' 会绕过兼容层。
+export default { ...orig, link };

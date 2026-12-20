@@ -1,0 +1,7 @@
+{
+  "dshVersion": "0.3.0-rc.4",
+  "nodeVersion": "24.24.0",
+  "nodeEngine": "^24.22.3 || >=26.13.1",
+  "adapterRevision": 12,
+  "nodeArtifact": "Termux nodejs-lts 24.24.0-1 aarch64; sha256: b7c171b8f490714933be33d522877fd933c49383e75646bb362019b2154a8678"
+}

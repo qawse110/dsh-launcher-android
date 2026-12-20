@@ -31,21 +31,22 @@ class TermuxEnvTest {
         val usr = File(ctx.filesDir, "termux/usr").absolutePath
         assertEquals(usr, env["PREFIX"])
         assertTrue(env.getValue("HOME").startsWith(ctx.filesDir.absolutePath))
-        val path = env.getValue("PATH").split(":")
-        assertEquals("$usr/bin", path.first())
-        assertTrue(path.contains(File(ctx.filesDir, "node/bin").absolutePath))
-        val ld = env.getValue("LD_LIBRARY_PATH").split(":")
-        assertEquals(File(ctx.filesDir, "node/lib").absolutePath, ld.first())
-        assertEquals("$usr/lib", ld[1])
+        // JVM 单测在 Windows 上运行时盘符含冒号，不能按冒号 split 整个 PATH。
+        val rawPath = env.getValue("PATH")
+        assertTrue(rawPath.startsWith("$usr/bin:"))
+        assertTrue(rawPath.contains(File(ctx.filesDir, "node/bin").absolutePath))
+        val rawLd = env.getValue("LD_LIBRARY_PATH")
+        assertTrue(rawLd.startsWith(File(ctx.filesDir, "node/lib").absolutePath + ":"))
+        assertTrue(rawLd.endsWith(":$usr/lib"))
         assertEquals(TermuxRuntime.tmp(ctx).absolutePath, env["TMPDIR"])
         assertEquals("/dev/null", env["OPENSSL_CONF"])
     }
 
     @Test fun `webProcessExports 的 PATH 以 node bin 开头且含 tools 目录`() {
         val exports = TermuxEnv.webProcessExports(ctx, nodeDir).toMap()
-        val path = exports.getValue("PATH").split(":")
-        assertEquals(File(nodeDir, "bin").absolutePath, path.first())
-        assertTrue(path.contains(File(ctx.filesDir, ".tools/bin").absolutePath))
+        val rawPath = exports.getValue("PATH")
+        assertTrue(rawPath.startsWith(File(nodeDir, "bin").absolutePath + ":"))
+        assertTrue(rawPath.contains(File(ctx.filesDir, ".tools/bin").absolutePath))
         assertTrue(exports.containsKey("PREFIX"))
         // 未装 termux-exec 时不应出现 LD_PRELOAD 键
         assertFalse(exports.containsKey("LD_PRELOAD"))

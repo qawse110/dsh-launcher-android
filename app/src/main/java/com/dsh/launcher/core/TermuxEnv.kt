@@ -56,6 +56,7 @@ object TermuxEnv {
             put("LD_LIBRARY_PATH", ldLibraryPath(ctx))
             put("TMPDIR", (tmpDir ?: TermuxRuntime.tmp(ctx)).absolutePath)
             put("OPENSSL_CONF", "/dev/null")
+            put("SSL_CERT_FILE", "$usr/etc/tls/cert.pem")
             ldPreload(ctx)?.let { (k, v) -> put(k, v) }
         }
     }
@@ -70,6 +71,7 @@ object TermuxEnv {
             add("HOME" to ctx.filesDir.absolutePath)
             add("TMPDIR" to File(ctx.filesDir, "tmp").absolutePath)
             add("OPENSSL_CONF" to "/dev/null")
+            add("SSL_CERT_FILE" to "$usr/etc/tls/cert.pem")
             add("TERM" to "xterm-256color")
             add("PREFIX" to usr)
             ldPreload(ctx)?.let { add(it) }

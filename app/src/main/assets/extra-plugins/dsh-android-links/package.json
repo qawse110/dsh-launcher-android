@@ -18,5 +18,8 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "dsh": "0.3.0-rc.4"
+  }
 }

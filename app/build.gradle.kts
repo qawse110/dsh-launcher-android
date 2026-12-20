@@ -7,14 +7,15 @@ android {
     // compileSdk=35：与现有本地 SDK 环境匹配（android-36 platform 需另行下载）；
     // 代码未使用 API 36 特性，androidx 依赖（appcompat/material/core-ktx）均支持 35。
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.dsh.launcher"
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 300
-        versionName = "4.10.2-fix6"
+        versionCode = 312
+        versionName = "4.18.0"
     }
 
     buildTypes {

@@ -25,7 +25,8 @@ object DshWatchdog {
             conn.connectTimeout = 800
             conn.readTimeout = 800
             conn.requestMethod = "GET"
-            conn.responseCode in 200..399
+            // 未携带启动 token 时 0.3 返回 401 认证页，仍表示本地 Web 服务存活。
+            conn.responseCode in 200..499
         } catch (e: Exception) {
             false
         } finally {

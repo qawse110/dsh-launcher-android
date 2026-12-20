@@ -6,7 +6,8 @@
 
 **不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.10.2**（versionCode 33）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.18.0**（versionCode 312）
+- 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
 ## 目录
@@ -28,13 +29,14 @@
 
 | 领域 | 能力 |
 |---|---|
-| **运行时** | 内置 Node aarch64 + Termux bash/coreutils/apt；唯一执行环境 = 内置 Termux |
-| **安装** | 官方 npm 安装/更新 `@deepseek-ai/dsh` + `dsh plugin` 装配内置插件（非源码克隆） |
-| **启动** | 打开即自动引导（解压→安装→适配→启动 web），秒级快速启动，就绪自动进 WebUI |
-| **界面** | 内嵌 WebView（Chromium）+ 任意浏览器访问同一地址 |
+| **运行时** | 内置 Node **24.24.0** aarch64（Termux nodejs-lts 重建、含 `node:sqlite`）+ Termux bash/coreutils/apt；显式配置 CA bundle 供 Node OpenSSL 4 使用 |
+| **安装** | 官方 npm 安装/更新 `@deepseek-ai/dsh` + `dsh plugin` 装配内置插件（非源码克隆）；首次安装前可勾选经验证的在线预装插件，默认不选，选中项从 npm 在线获取而不进入 APK |
+| **启动** | 打开即自动引导（解压→安装→适配→启动 web）；本机 Android 11 arm64 实测首次冷启动约 18–21 秒，就绪自动进 WebUI；启动后再次返回应用秒开 |
+| **启动器 UI** | 状态优先的深色工作台：紧凑品牌页头 + 在线徽标、单一主 CTA、6 张带线性图标的轻量磁贴、实时进度内嵌面板与可读的运行环境健康胶囊 |
+| **界面** | 内嵌 WebView（Chromium）；0.3 的进程级 token 从 `logs/web.log` 提取并用于首次认证换持久 cookie；服务就绪探测接受 HTTP 401；加载时显示品牌连接页，失败显示可重试/返回启动器的错误卡；重试重新换取入口令牌，渲染进程异常可自动重建页面；网页附件/图片输入接入系统文件选择器 |
 | **语音** | 双 TTS：系统引擎（离线）/ Edge 在线语音（微软神经音色，零依赖实现） |
 | **悬浮窗** | 状态条 + 桌宠动画双样式；普通服务 + 无障碍双通道保活 |
-| **插件化适配** | 能由插件实现的功能一律下沉为独立内置插件（9 个），脚本补丁降至最低 |
+| **插件化适配** | 能由插件实现的功能一律下沉为独立插件；APK 只打包运行期 JS、清单和必要资源，不含插件源码、测试、sourcemap 与文档 |
 | **环境** | apt/dpkg 原生可用；Termux 环境自动准备（幂等） |
 
 ## 架构：最小脚本干预，能力插件化
@@ -66,26 +68,24 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 | `install-dsh.mjs` | 官方 npm 安装/更新 + `dsh plugin` 装配 | 否（官方通道） |
 | `stub-dsh.mjs` | 加载期/引导期修复（native 模块顶替、CJS 盲区、HTML shim） | 是，仅剩 8 处必需项（带审计） |
 | `fs-register/loader/promises-compat` | Node `--import` 会话级兼容层（SELinux 禁硬链接） | 否 |
-| `routing-suite.mjs` | 第三方聚合仓库的一次性适配安装 | 否（官方 plugin add + 预设拷贝） |
 | `tpkg.sh` | `apt install` 失败时的 deb 手动兜底 | 否（Termux 层） |
 | `web-launcher.sh.tpl` | web 进程启动环境 | 否 |
 
 ## 内置插件
 
 经官方 `dsh plugin --profile web add` 装配到 `files/.dsh/profiles/web`（bundle 层），
-随 dsh 升级自动保持，不被启动器补丁破坏：
+默认只装配 **4 个**平台基础插件，随 dsh 升级自动保持，不被启动器补丁破坏：
 
 | 插件 | 作用 |
 |---|---|
 | `dsh-mobile-nav` | Web 界面移动端导航适配 |
-| `dsh-super-injector` | 运行时插件注入器（开发/热装通道） |
 | `dsh-net-proxy` | 网络代理配置 |
-| `dsh-provider-headers` | LLM 提供方请求头（归因 UA 开关） |
-| `dsh-vision` | 视觉能力（经 settings 服务自注册命名空间） |
-| `dsh-oh-we-need` | 推理风格 Skill（不再注入系统提示词） |
 | `dsh-status-bridge` | dsh 运行状态桥接到悬浮窗/通知（本地 HTTP :3190） |
 | `dsh-android-links` | 在 dsh HOME 创建 `sdcard → /storage/emulated/0` 符号链接，让工作区目录浏览器直达 SD 卡（**零 dsh 文件改动**，替代旧源码补丁） |
-| `dsh-llm-codebuddy` | CodeBuddy 中国区/国际版 LLM Provider（**共存模式**：独立命名空间 `llm-codebuddy`，只新增 Provider，不禁用 `llm-pi-ai`，现有自定义 Provider 不受影响；支持 WorkBuddy API Key 与网页令牌登录，DSH 依赖走 peerDependencies 复用宿主实例） |
+
+**已退役（v4.14.0）**：`dsh-vision`（可选视觉工具，SDK/模型接入不是核心启动必需）、`dsh-super-injector`（运行时注入器；仅用于第三方扩展开发，普通会话不需要）。同时停止提供依赖该 injector 的 `routing-suite` 特殊安装通道；独立的 `router-preset` 思维模式路由预设仍随包保留，在线扩展区仍可通用安装合规的 DSH 插件。若用户曾通过旧特殊通道安装 routing-suite，其扩展不会被静默卸载，但升级后失去随包 injector，需要自行提供上游兼容的构建。
+
+**已退役（v4.13.0）**：`dsh-llm-codebuddy`（小众第三方 Provider、维护面大且缺真实凭据验收）、`dsh-provider-headers`（宿主空壳，0.3 上游已原生支持 provider `headers`，兼容层无需再为归因开关改写 `llm-pi-ai`）。原位升级只注销指向本应用 `files/plugins/` 的旧链接并删除随包目录，保留用户自行安装的同名插件；历史 profile patch 的退役条目会被清理。
 
 ## 构建
 
@@ -108,15 +108,16 @@ adb shell am start -n com.dsh.launcher/.ConsoleActivity --ez dsh true
 adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图标
 ```
 
-- 主界面按钮「打开 Web 界面」进入内嵌 WebView；填写 API Key（设置 → 添加 API Key）后即可对话。
-- Android 11+ 可在主界面开启「存储权限 / 所有文件访问」，以完整读写 `/sdcard`（尤其 dsh 工作区放 `/sdcard/Download` 时）。
+- 主界面主动作「打开 DeepSeek Harness」进入内嵌 WebView；填写 API Key（设置 → 添加 API Key）后即可对话。从 WebView 按系统返回键会回到启动器而不是退回桌面。
+- Android 11+ 首次启动仍自动引导「所有文件访问」；其余高影响授权不再连锁弹出：主界面「运行环境」中用文字标出 Node / Termux / 存储 / 悬浮窗 / 无障碍 / 电池优化状态，点琥珀色项目按需授权，先启动核心无需逐项同意。
+- 运行/启动中时主界面底部显示低强调的「停止本地服务」，点击需二次确认；离线或首次安装时不显示。
 - 日志：应用私有目录 `files/dsh-flow.log`（引导流程）、`files/dsh-web.log`（web 进程）。
 - 部分 ColorOS 设备从 `/sdcard` 安装 APK 会遇到 FUSE 上下文问题：先推到 `/data/local/tmp/` 再 `pm install -r`。
 - 环境特性：唯一执行环境 = 内置 Termux（bash/coreutils/apt），首次使用自动 `pkg install git python ripgrep`；apt/dpkg 原生可用（W^X 放开 + termux-exec 集成），`apt install` 失败自动切 `tpkg` 手动兜底。
 
 ## 桌宠模式（兼容 Codex 桌宠）
 
-- **切换**：主界面 →「状态悬浮窗」→「悬浮窗样式」选「状态条」或「桌宠」；长按悬浮窗本体可快速切换。
+- **切换**：主界面 →「悬浮窗与桌宠」→「悬浮窗样式」选「状态条」或「桌宠」；长按悬浮窗本体可快速切换。
 - **开关统一**：设置页「悬浮窗显示」为唯一总开关（普通服务 + 无障碍双通道一并控制）；锁屏/灭屏自动隐藏，解锁恢复。
 - **交互**：单击 → 挥手 + 随机台词气泡（5 秒，会朗读）；双击 → 气泡展开最近完整内容；连点 ≥5 次 → 吐槽；点击气泡 → 打开 dsh Web；**触摸透传**：仅桌宠本体与气泡拦截触摸，其余区域 100% 透传。
 - **拖动**：轻放 = 记停靠位（家）；用力抛出 = 抛物坠落、撞墙反弹、自动走回停靠位；未设家默认贴地；拖动到底部垃圾桶停留 ≥0.35 秒关闭悬浮窗。
@@ -142,16 +143,65 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 |---|---|
 | vendor/loader 无法解析 `@deepseek-ai/…` | `node --expose-internals`（命令行参数，非 NODE_OPTIONS） |
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
-| `sendAttribution:false` 不生效（归因 UA 仍被强制注入） | `llm-pi-ai` schema/header 补丁（待上游提供官方抑制缝隙） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## v4.18 连续使用与 WebView 韧性
+
+- **控制台连续性**：最近 50 条已执行命令（去重、忽略空白）与尚未发送的草稿只保存在应用私有 prefs，退出或后台回收后重新进入仍可 ↑/↓ 找回、继续编辑；高级工具新增二次确认的「清空命令历史」，清空不影响当前输出、草稿与设置。只保存命令历史与草稿，不落盘完整输出正文。
+- **附件/图片选择**：实现 WebChromeClient.onShowFileChooser，将网页 file input 接入系统文件选择器，支持单选/多选、取消与无选择器时的失败回收；Activity 销毁时主动取消未完成回调，避免输入框永久等待。
+- **WebView 恢复**：接管 onRenderProcessGone，在低内存或渲染进程异常时重建当前页面而不是让启动器崩溃；错误卡「重新连接」改为重新从 token 入口换取 cookie，服务重启后不再因旧会话卡在 401。
+- **端口归属保护与认证兜底**：启动前在系统允许读取 TCP 归属表的设备上检查固定端口 3080；若监听者属于其他 uid，给出「被另一个应用占用」的可操作提示并停止本次启动。Android 新版本限制读取 `/proc/net/tcp` 时维持原有幂等判断，但 WebView 会识别 dsh 的 401 认证提示纯文本页，切换到启动器统一的可重试错误卡，不再把英文报错当作正常页面展示。
+- **风险与边界**：未改变任何服务状态机、插件装配、数据迁移或预装语义；命令历史可能含敏感参数，仅存私有目录并提供清空；文件选择只转交系统 SAF 返回的 Uri，不申请新存储权限。
+
+## v4.17 子页面 UI/UX 重构
+
+- **统一子页面设计语言**：Ui.kt 新增 48dp 图标按钮、页头、状态徽标、分区标题；新增复制、清屏、重启、更多等单色矢量图标，与主界面一致的卡片/间距/层级。
+- **命令控制台**：输出为主区域，顶栏复制全部/清屏；新输出只在视图原本位于底部时跟随（纯模型单测）；启动/重启/停止/状态改为紧凑胶囊，停止与重启先确认；Node、终端、插件、更新/预发布更新收进默认折叠的「高级工具」；固定底部输入条支持键盘发送键直接运行，保留历史 ↑/↓。清屏只清显示缓冲，不删除日志文件。
+- **插件与扩展**：返回+刷新页头、服务徽标；健康总览用「全部正常/待处理」+ 指标 + 主次按钮；内置/预设/在线扩展卡片用可读中文标题、状态徽标、技术 ID 与版本文本，未知扩展保留原包名；运行日志默认折叠、操作自动展开并支持复制；GitHub 在线安装为独立说明输入卡，仍走官方 dsh plugin add，未修改检测/修复/装配/卸载逻辑。
+- **悬浮窗与桌宠**：拆为「外观与提醒」「语音播报」「服务与保活」三个纯视图页签，切换不写设置、不丢保存值；开关整行可点、说明提升到 12sp 次级对比度；引擎改为直接可见的选项芯片，Edge 音色/试听与失败回退保留。权限提示用可空视图引用，切换页签/后台返回安全刷新。
+- **终端**：顶栏收为返回 + 标题/会话状态 + 粘贴 + 更多；字体、重启 shell、退出移入更多菜单，重启与退出前确认；底栏按键与提示字号增大，保留快捷键、Ctrl/音量键及原终端会话实现。
+
+## v4.16 首装可选在线预装插件
+
+- **选择时机与默认**：全新安装（尚无可用 dsh CLI）先打开「选择预装插件」，10 个候选默认全部未选；确认「跳过预装并安装」不改变原安装，四个平台内置组件仍随包离线装配。已安装设备的升级/快速启动不再弹该页。
+- **候选来源**：清单取自已核查的正在运行的桌面 DSH **0.3.0-rc.4** desktop profile 实际启用插件（与 Android 核心同版本，Node 24.24 满足引擎要求），版本精确固定、不在运行时追最新。仅收纯 JS/Web、适合手机的 10 项：@liustack/modsearch 5.10.17、dsh-context 0.97.0、@weibaohui/dsh-continue 0.3.13、@michengai/dsh-archive-manager 1.10.3、@michengai/dsh-btw 1.4.10、@michengai/dsh-skills-manager 1.5.15、@goodandready/dsh-goal 0.2.52、@linxin666/dsh-client-ui-git-graph 0.4.14、dshmarket 1.88.5、dsh-compaction-weave 0.8.25。桌面浏览器/Windows/本地 link 开发包/带原生 .node 或高影响审批策略的插件不列入首装推荐；APK 不含这些包，只含固定目录与选择界面。
+- **在线安装与隔离失败**：基础 dsh 安装、内置四插件装配成功后，才按用户确认的 pending 逐项调用内置 Node + 官方 `dsh plugin --profile web add 精确规格`，使用带 pnpm 的 Termux 环境；每项确认 CLI 成功且 web profile 依赖中实际出现该包才记为已安装。已存在同名依赖不覆盖；单项网络/超时/版本失败只报告该项，不使成功的基础安装回滚。Android stub 修复在在线安装之后执行。
+- **结果与恢复**：结果 Toast + 返回启动器后的模态报告；成功项不再处理，失败项可「重试失败项」（重新走完整装配）或「稍后」。pending 原子持久化，首次安装中途被杀后可恢复并跳过已存在项。完整 CLI 输出在流程/命令控制台日志。清单与首装状态逻辑为纯 Kotlin，单测覆盖目录校验、编解码去重与保留失败项。
+
+## v4.15 UI/UX 重构
+
+- **状态优先的主界面**：紧凑品牌页头（右侧在线/启动中/离线徽标）+ 统一状态卡；五态文案和主动作收敛到纯 Kotlin LauncherUiModel，新增 6 项 JVM 单测锁住语义。主 CTA 52dp 高、带线性图标；实时日志仅在启动/安装或错误时作为内嵌面板出现，就绪后隐藏。
+- **统一设计系统**：Ui.kt 新增 brandMark、actionTile、statusChip；res/drawable/ic_ux_* 提供单色矢量图标。六个等权蓝按钮和独立 DSH 更新大卡合并成 2×3 工具磁贴（控制台/终端/插件/悬浮窗/指南/更新），次要说明与边框对比度提升。DSH 核心磁贴复用原检查更新逻辑，发现新版本后点击即更新。
+- **破坏性动作与授权降噪**：停止服务改为条件显示的低强调红色描边按钮并需应用内确认；取消首次启动时自动连锁打开悬浮窗/电池优化系统页，只在主界面以可读的 48dp 状态胶囊提示并按需点击。电池状态由 PowerManager.isIgnoringBatteryOptimizations 实时读取。
+- **WebView**：新增品牌化加载遮罩与顶部细进度条；离线错误卡改为统一图标、说明与「重新连接 / 返回启动器」双动作；主框架 HTTP ≥500 也进入错误卡，401 认证挑战不误判。系统返回键通过 EXTRA_RETURN_FROM_WEB 显式回启动器只刷新状态，不会又自动弹回 WebView。
+
+## v4.14 四插件精简
+
+- **默认内置从 6 个减为 4 个**：只保留 `dsh-mobile-nav`、`dsh-net-proxy`、`dsh-status-bridge`、`dsh-android-links`；移除 `dsh-vision`、`dsh-super-injector`。`prebuilt.tgz` 只含 mobile-nav、net-proxy 与 router-preset 运行期文件（约 0.6 MB）。
+- **安全原位退役**：两项加入 `RETIRED_BUILTINS`，先由官方 `dsh plugin remove` 注销本应用自有 `link:` 依赖，成功后删除目录；失败则保留供重试。不再无条件预删退役目录，用户自装同名插件和历史 profile patch 不受影响。
+- **移除失效通道**：`routing-suite.mjs`、插件管理页的特殊适配入口及升级设备上旧版本复制的脚本副本会被清理；`router-preset` 预设安装继续保留，不删除用户扩展包或路由数据目录。
+
+## v4.13 插件精简
+
+- **默认内置从 8 个减为 6 个**：保留 `dsh-mobile-nav`、`dsh-super-injector`、`dsh-net-proxy`、`dsh-vision`、`dsh-status-bridge`、`dsh-android-links`；移除 CodeBuddy 与 Provider Headers。`dsh-super-injector` 仍作为 routing-suite 特殊通道的预构建依赖保留。
+- **升级迁移**：安装器先以官方 `dsh plugin remove` 注销旧的自有 `link:` 依赖，确认 profile 不再引用后才删除目录；取消失败时保留目录供重试，不破坏现有运行。只清理在役/退役内置 id 的历史 insert，不碰用户插件。
+- **兼容层减负**：移除只为 Provider Headers 服务的 `llm-pi-ai sendAttribution` 改写；新装环境不再改这段上游代码。归档只保留 4 个 prebuilt 插件运行时与路由预设。
+
+## v4.12 体验与启动优化
+
+- **插件包瘦身**：`prebuilt.tgz` 由 29 MB 的整棵源码树清理为不足 1 MB，只保留随包第三方插件的运行期 JS、清单、必要资源及路由预设；覆盖升级会先清掉 `files/plugins/<内置插件>` 的旧源码、测试和 sourcemap，不影响用户自装插件与 `node_modules` 桥接。
+- **启动**：端口探测改用 TCP connect，不再把已退出进程的 `TIME_WAIT` 当作占用（原逻辑每次白白等待 5 秒再清理并重启）。覆盖 APK 后冷启动由 `runtime-bundle-applied`（APK 版本 + DSH 版本 + 适配层 revision）判定，自动完整重装配一次；成功启动才落 marker，用户回滚后不会被反复强升。
+- **界面**：移除过时的手动重装配横幅与重复资产复制；标题更简洁、保留更多首屏空间；启动/安装期间显示「已用时 Ns」计时，日志窗限制为 5 行并过滤每 5 秒重复的等待行（完整日志仍在 `files/logs/`）；状态芯片可横向滑动；次级入口改为更易懂的「悬浮窗与桌宠」「插件与扩展」。
+- **资源**：进入 WebUI/后台后停止主界面状态轮询，Activity 可见时才恢复，减少与 WebView 争抢主线程。
 
 ## 已知限制
 
 - 系统 WebView 版本较旧（本机 Chromium 94）：上游若引入更新的 Web API，可能需要补充 polyfill（`stub-dsh.mjs` index shim 段）。
 - `sharp` 为 stub：依赖图片处理的能力不可用，不影响核心会话功能。
-- 设备内存有限：**不要在设备上执行 `pnpm build` / 类型检查**（会 OOM）；内置插件以源码打包进 APK，装配用官方 `dsh plugin`，不在设备端编译。
-- 重新安装 APK 会终止旧 web 进程，需再次触发一键引导（幂等；已安装时走 npm 增量更新）。
+- 本机 `release.keystore` 属于敏感路径，本次真机验收使用 debug 签名构建覆盖安装；用正式发布密钥签名及从正式旧版 APK 原位升级需由 CI 或持有密钥者复核。
+- 设备内存有限：**不要在设备上执行 `pnpm build` / 类型检查**（会 OOM）；内置插件以预构建运行时 bundle 打包进 APK，装配用官方 `dsh plugin`，不在设备端编译。
+- 重新安装 APK 会终止旧 web 进程；下次打开自动走一次完整装配（幂等，复用 pnpm/npm 缓存），启动成功后恢复快速路径。
 - `dsh web` 只监听 loopback（本机 + adb forward 可访问）；`dsh-status-bridge` `/status` 同绑 loopback。
 - 状态桥接普通通道无开机自启：重启后由无障碍通道自动恢复，或打开一次 app 拉起；部分 ROM 对无障碍冷启懒绑定（关一次再开即可）。
 - 悬浮窗 watchdog 为 30s 自续式精确闹钟；Doze 深度休眠下可能被合并到 ≥9 分钟一次。

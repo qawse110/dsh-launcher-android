@@ -7,8 +7,8 @@
  *      而是通过 npm 官方包 `@deepseek-ai/dsh` 安装/更新到 DSH_PREFIX。
  *   2) 内置插件（third_party 下随 APK 分发的构建产物）通过官方
  *      `dsh plugin --profile web add <path>` 安装。
- *   3) 仅 yjh051108/dsh-routing-suite 需要在插件管理页走特殊适配
- *      （见 routing-suite.mjs）；本脚本只处理随 APK 内置的插件源。
+ *   3) 本脚本只处理随 APK 内置的插件源；routing-suite 特殊安装通道已随
+ *      dsh-super-injector 退役，不再随包提供。
  *
  * 用法：
  *   node install-dsh.mjs                # 完整安装/更新 dsh + 装配内置插件
@@ -20,9 +20,10 @@
  *   DSH_NPM_TIMEOUT_MS / DSH_PLUGIN_TIMEOUT_MS（子进程硬超时，防网络卡死）
  */
 import { existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync, cpSync, chmodSync, symlinkSync, readlinkSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, normalize } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
 const HOME = process.env.HOME || '/data/user/0/com.dsh.launcher/files';
 // 显式文件根：不依赖调用方是否导出 HOME（契约加固，P1）——所有状态路径由此派生
@@ -30,6 +31,9 @@ const FILES_DIR = dirname(process.env.DSH_PREFIX || join(HOME, 'dsh-prefix'));
 const NODE_BIN = process.env.NODE_BIN || join(FILES_DIR, 'node/bin/node');
 const NPM_BIN = process.env.NPM_BIN || join(FILES_DIR, 'node/bin/npm');
 const DSH_PREFIX = process.env.DSH_PREFIX || join(HOME, 'dsh-prefix');
+// 与 Kotlin DshRuntimeSpec 共用同一份 asset；不在这里再写一个 DSH 版本常量。
+const RUNTIME_SPEC_PATH = process.env.DSH_RUNTIME_SPEC || join(dirname(fileURLToPath(import.meta.url)), 'dsh-runtime.json');
+const RUNTIME_SPEC = (() => { try { return JSON.parse(readFileSync(RUNTIME_SPEC_PATH, 'utf8')); } catch { return {}; } })();
 const DSH_PROFILE = process.env.DSH_PROFILE || 'web';
 const PREBUILT = process.env.DSH_PREBUILT || '';
 const DSH_APK_VER = process.env.DSH_APK_VER || '';
@@ -54,36 +58,34 @@ const NPM_NET_ARGS = [
 ];
 const OUT = join(FILES_DIR, 'install_log.txt');
 const OUT_SHARED = '/sdcard/Download/DshLauncher/install_log.txt';
+// 随 APK 默认装配的精简集合：只保留平台基础能力与不可替代的价值功能。
 const BUILTIN_PLUGINS = [
   'dsh-mobile-nav',
-  'dsh-super-injector',
   'dsh-net-proxy',
-  'dsh-provider-headers',
-  'dsh-vision',
   'dsh-status-bridge',
   'dsh-android-links',
-  'dsh-llm-codebuddy',
 ];
 const BUILTIN_NAMES = new Set([
   '@dsh-external/dsh-mobile-nav',
-  '@dsh-external/dsh-super-injector',
   'dsh-net-proxy',
-  'dsh-provider-headers',
-  '@dsh-external/dsh-vision',
   '@dsh-external/dsh-status-bridge',
   '@dsh-external/dsh-android-links',
-  'dsh-llm-codebuddy',
 ]);
 const BUILTIN_IDS = new Set([
   'dsh-mobile-nav',
-  'dsh-super-injector',
   'net-proxy',
-  'provider-headers',
-  'dsh-vision',
   'dsh-status-bridge',
   'dsh-android-links',
-  'llm-codebuddy',
 ]);
+// 退役插件：不再随包、不再默认装配；保留包名/旧 patch id 仅用于原位升级清理。
+const RETIRED_BUILTINS = [
+  { dir: 'dsh-llm-codebuddy', names: ['dsh-llm-codebuddy'], ids: ['llm-codebuddy'] },
+  { dir: 'dsh-provider-headers', names: ['dsh-provider-headers'], ids: ['provider-headers'] },
+  { dir: 'dsh-vision', names: ['@dsh-external/dsh-vision'], ids: ['dsh-vision'] },
+  { dir: 'dsh-super-injector', names: ['@dsh-external/dsh-super-injector'], ids: ['dsh-super-injector'] },
+];
+const RETIRED_NAMES = new Set(RETIRED_BUILTINS.flatMap((r) => r.names));
+const RETIRED_IDS = new Set(RETIRED_BUILTINS.flatMap((r) => r.ids));
 function log(m) {
   const l = `${new Date().toISOString()} [install] ${m}`;
   console.log(l);
@@ -154,6 +156,8 @@ function envBase(extra = {}) {
     // 通过 npm_config_* 传递，可穿透 dsh CLI 内部再起的 pnpm 子进程。
     npm_config_reporter: 'append-only',
     OPENSSL_CONF: '/dev/null',
+    // Termux OpenSSL 4 不再自带 Mozilla 根证书；显式指向 termux 的 CA bundle。
+    SSL_CERT_FILE: join(TERMUX, 'etc/tls/cert.pem'),
     PATH: pathParts.join(':'),
     ...extra,
   };
@@ -244,8 +248,9 @@ function ensureHostPkg() {
 function ensureDsh() {
   mkdirSync(DSH_PREFIX, { recursive: true });
   ensureHostPkg();
-  // dsh 本体版本钉死为 0.1.1-rc.1（DSH_TAG 环境变量可覆盖）
-  const tag = process.env.DSH_TAG || '0.1.1-rc.1';
+  // dsh 本体版本来自 dsh-runtime.json（DSH_TAG 仅用于显式回滚/升级）
+  const tag = process.env.DSH_TAG || RUNTIME_SPEC.dshVersion;
+  if (!tag) { log('FATAL: dsh-runtime.json missing dshVersion'); process.exit(1); }
   const pkgSpec = `@deepseek-ai/dsh@${tag}`;
   const pkgDir = join(DSH_PREFIX, 'node_modules/@deepseek-ai/dsh');
   const beforeVersion = (() => {
@@ -506,6 +511,13 @@ function extractPlugins() {
   }
   try {
     mkdirSync(PLUGINS_DIR, { recursive: true });
+    // 升级自旧包时清掉随包插件的旧文件（源码/测试/旧 sourcemap），
+    // 避免精简归档后残留旧文档与废弃插件；node_modules 桥接和用户自装插件不动。
+    // 只清仍在役的随包源以更新运行期文件；退役项交给 retireBuiltins 先注销 profile 再删除，
+    // 不能在此提前删目录，否则注销失败时旧 profile 会指向已消失的插件。
+    for (const stale of ['dsh-mobile-nav', 'dsh-net-proxy']) {
+      try { rmSync(join(PLUGINS_DIR, stale), { recursive: true, force: true }); } catch {}
+    }
     let extractedFiles = untarWithPrefix(buf, PLUGINS_DIR, 'third_party');
     // 兼容直接打包 plugins.tgz（顶层就是插件目录而非 third_party/）：
     // 如果上面没解出任何东西且包内没有 third_party 前缀，再整体解到 plugins。
@@ -667,11 +679,69 @@ function copyPresets() {
   }
 }
 
+/** 仅认领指向本应用 files/plugins/<退役目录> 的 link: 依赖，绝不越权移除用户自装插件。 */
+function isOwnPluginLink(value, ownDir) {
+  if (typeof value !== 'string' || !value.startsWith('link:')) return false;
+  return normalize(value.slice(5)) === normalize(ownDir);
+}
+
+function retireBuiltins() {
+  let ok = 0, fail = 0;
+  for (const r of RETIRED_BUILTINS) {
+    const ownDir = join(PLUGINS_DIR, r.dir);
+    let pkgName = '';
+    try { pkgName = JSON.parse(readFileSync(join(ownDir, 'package.json'), 'utf8')).name || ''; } catch {}
+    const deps = profileDeps();
+    const ownedKeys = Object.entries(deps)
+      .filter(([, v]) => isOwnPluginLink(v, ownDir))
+      .map(([k]) => k);
+    const foreign = Object.entries(deps).filter(([k, v]) => (r.names.includes(k) || isOwnPluginLink(v, ownDir)) && !isOwnPluginLink(v, ownDir));
+    if (foreign.length) {
+      log(`retired builtin ${r.dir}: preserved user-installed dependency ${foreign.map(([k]) => k).join(', ')}`);
+    }
+    let removedAll = true;
+    for (const key of ownedKeys) {
+      log(`retiring builtin ${key} from profile (link -> ${ownDir})`);
+      const removed = dshPlugin(['remove', key]);
+      const still = Object.prototype.hasOwnProperty.call(profileDeps(), key);
+      if (!removed || still) {
+        removedAll = false;
+        fail++;
+        log(`ERROR retire ${key}: official plugin remove failed or dependency remains; keep files for safe retry`);
+      } else {
+        log(`retired builtin ${key}: dependency removed`);
+        ok++;
+      }
+    }
+    if (existsSync(ownDir)) {
+      const ownedDir = !foreign.length && (pkgName === '' || r.names.includes(pkgName));
+      if (removedAll && ownedDir) {
+        try { rmSync(ownDir, { recursive: true, force: true }); log(`retired builtin ${r.dir}: removed bundled files`); }
+        catch (e) { fail++; log(`WARN retire ${r.dir}: files remain: ${e.message}`); }
+      } else if (!removedAll) {
+        log(`retired builtin ${r.dir}: kept directory because profile still references it`);
+      } else {
+        log(`retired builtin ${r.dir}: kept directory (not owned bundled copy)`);
+      }
+    }
+  }
+  return { ok, fail };
+}
+
 function installBuiltins() {
   let ok = 0, fail = 0;
+  const retired = retireBuiltins();
+  // 旧版特殊通道由插件管理页把该脚本复制到 files/ 根目录执行；通道退役后顺手清掉旧副本。
+  // 不删除 files/routing-suite 数据目录或用户自行安装的扩展包，避免越过清理边界。
+  const legacyRoutingHelper = join(FILES_DIR, 'routing-suite.mjs');
+  if (existsSync(legacyRoutingHelper)) {
+    try { rmSync(legacyRoutingHelper, { force: true }); log('retired routing-suite helper: removed legacy copied script'); }
+    catch (e) { log('WARN remove legacy routing-suite helper: ' + e.message); }
+  }
   for (const d of BUILTIN_PLUGINS) {
     if (addLocalPlugin(d)) ok++; else fail++;
   }
+  log(`retired plugins cleaned: ${retired.ok} removed, ${retired.fail} failed`);
   log(`builtin plugins assembled: ${ok} ok, ${fail} failed / ${BUILTIN_PLUGINS.length} total`);
   copyPresets();
   cleanBuiltinPatch();
@@ -816,7 +886,7 @@ function cleanBuiltinPatch() {
   if (!existsSync(patch)) return;
   try {
     const lines = readFileSync(patch, 'utf8').split(/\r?\n/);
-    const out = [];
+    let out = [];
     let block = null;
     let keep = true;
     const flush = () => {
@@ -832,17 +902,23 @@ function cleanBuiltinPatch() {
       } else if (block) {
         const idMatch = line.match(/^\s*- id:\s*(\S+)\s*$/);
         const nameMatch = line.match(/^\s*name:\s*['"]?([^'"]+)['"]?\s*$/);
-        if (idMatch && BUILTIN_IDS.has(idMatch[1])) keep = false;
-        if (nameMatch && BUILTIN_NAMES.has(nameMatch[1].trim())) keep = false;
+        // 同时清在役与退役 id：旧版安装可能还留着待清理的 insert。
+        if (idMatch && (BUILTIN_IDS.has(idMatch[1]) || RETIRED_IDS.has(idMatch[1]))) keep = false;
+        const patchName = nameMatch ? nameMatch[1].trim() : '';
+        if (patchName && (BUILTIN_NAMES.has(patchName) || RETIRED_NAMES.has(patchName))) keep = false;
         block.push(line);
       } else {
         out.push(line);
       }
     }
     flush();
+    // 旧实现把 "[]" 拼到已有用户 patch 末尾，产出非法的 "- id: ...\n[]" YAML。
+    // 自愈：已有顶层列表项时移除游离的空流序列标记（顶层 sequence 不能与 [] 共存）。
+    const hasEntries = out.some((l) => /^-\s/.test(l));
+    if (hasEntries) out = out.filter((l) => l.trim() !== '[]');
     const cleaned = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    const body = cleaned.split('\n').filter((l) => !l.trim().startsWith('#') && l.trim() !== '').join('');
-    if (!body.includes('[]') && !body.includes('- insert:')) {
+    const meaningful = out.filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
+    if (meaningful.length === 0) {
       writeFileSync(patch, (cleaned ? cleaned + '\n' : '') + '[]\n');
     } else {
       writeFileSync(patch, cleaned + '\n');
@@ -853,6 +929,38 @@ function cleanBuiltinPatch() {
   }
 }
 
+// ── Node engines guard ─────────────────────────────
+// 只接受 npm 风格的 || / 比较符 / caret；DSH 的 engines.node 是先决条件，不能装到一半才发现。
+function nodeVersionSatisfies(version, range) {
+  const core = (v) => String(v || '').trim().replace(/^v/, '').split('-')[0].split('.').map((x) => parseInt(x, 10) || 0);
+  const v = core(version);
+  if (v[0] <= 0 && !core(range.replace(/^[^0-9]*/, ''))[0]) return false;
+  return String(range || '').split('||').some((part) => part.trim().split(/\s+/).filter(Boolean).every((tok) => {
+    const m = tok.match(/^(\^|>=|<=|>|<)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+    if (!m) return false;
+    const op = m[1] || '=';
+    const b = [Number(m[2]), Number(m[3] || 0), Number(m[4] || 0)];
+    const c = (a, b2) => { for (let i = 0; i < 3; i++) { if (a[i] !== b2[i]) return a[i] - b2[i]; } return 0; };
+    if (op === '^') {
+      if (c(v, b) < 0) return false;
+      const upper = b[0] > 0 ? [b[0] + 1, 0, 0] : [0, b[1] + 1, 0];
+      return c(v, upper) < 0;
+    }
+    const d = c(v, b);
+    return op === '>=' ? d >= 0 : op === '>' ? d > 0 : op === '<=' ? d <= 0 : op === '<' ? d < 0 : d === 0;
+  }));
+}
+function assertNodeEngine() {
+  const range = RUNTIME_SPEC.nodeEngine || '^24.22.3 || >=26.13.1';
+  let actual = '';
+  try { actual = runCapture(NODE_BIN, ['--version'], { timeoutMs: 15000 }).trim(); } catch (e) { log('FATAL: 无法执行内置 Node（' + NODE_BIN + '）：' + e.message); process.exit(1); }
+  if (!nodeVersionSatisfies(actual, range)) {
+    log('FATAL: 内置 Node ' + actual + ' 不满足 DSH 引擎要求 ' + range + '；请安装包含新版运行时的启动器 APK');
+    process.exit(1);
+  }
+  log('node engine ok: ' + actual + ' (' + range + ')');
+}
+
 // ── main ─────────────────────────────────────────────
 log('=== official dsh install start ===');
 log('HOME=' + HOME + ' DSH_PREFIX=' + DSH_PREFIX + ' PROFILE=' + DSH_PROFILE);
@@ -860,6 +968,7 @@ try { mkdirSync(join(FILES_DIR, 'tmp'), { recursive: true }); } catch {}
 
 const pluginsOnly = process.argv.includes('--plugins-only');
 
+assertNodeEngine();
 ensurePnpm();
 if (!pluginsOnly) {
   ensureDsh();

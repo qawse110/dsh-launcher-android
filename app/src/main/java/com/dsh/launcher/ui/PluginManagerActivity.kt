@@ -42,26 +42,20 @@ class PluginManagerActivity : AppCompatActivity() {
 
     companion object {
         // 内置插件（随 APK 分发；首次 flow 已通过 dsh plugin add 装配）
-        // 与 install-dsh.mjs 的 BUILTIN_PLUGINS 保持一致（8 个）
+        // 与 install-dsh.mjs 的 BUILTIN_PLUGINS 保持一致（4 个）
         val BUNDLED = setOf(
-            "dsh-mobile-nav", "dsh-super-injector",
-            "dsh-net-proxy", "dsh-provider-headers", "dsh-vision",
+            "dsh-mobile-nav", "dsh-net-proxy",
             "dsh-status-bridge",
-            "dsh-android-links", "dsh-llm-codebuddy",
+            "dsh-android-links",
         )
         val BUNDLED_DESC = mapOf(
-            "dsh-mobile-nav" to "移动端 UI 适配（窄屏抽屉/全宽会话）",
-            "dsh-super-injector" to "超级模组注入器（dev_* 运行时工具全家桶）",
-            "dsh-net-proxy" to "网络代理（web_search/web_fetch 走代理）",
-            "dsh-provider-headers" to "自定义 provider 请求头（设置页配置）",
-            "dsh-vision" to "视觉（view_image 工具 + VLM 后端）",
-            "dsh-status-bridge" to "状态桥接（悬浮窗/通知显示 dsh 运行情况）",
-            "dsh-android-links" to "Android 存储桥接（共享存储软链入 dsh home，目录选择器可浏览 /storage）",
-            "dsh-llm-codebuddy" to "CodeBuddy Provider（中国区/国际版共存模式）",
+            "dsh-mobile-nav" to "窄屏抽屉与全宽会话，让手机端 WebUI 更好用",
+            "dsh-net-proxy" to "为联网工具配置独立代理，适配无法使用系统 VPN 的场景",
+            "dsh-status-bridge" to "把 DSH 运行状态显示在悬浮窗与通知中",
+            "dsh-android-links" to "将共享存储软链到 dsh home，方便浏览工作区文件",
         )
         const val PRESET_DIR = "router-preset"
-        const val PRESET_DESC = "思维模式路由预设（router-spec / router-standard，agent-presets）"
-        const val ROUTING_REPO = "yjh051108/dsh-routing-suite"
+        const val PRESET_DESC = "思维模式路由预设 · router-spec / router-standard"
         private val BASE_BUNDLES = setOf(
             "@deepseek-ai/dsh-base",
             "@deepseek-ai/dsh-web-app",
@@ -79,8 +73,10 @@ class PluginManagerActivity : AppCompatActivity() {
     private lateinit var logBody: LinearLayout
     private lateinit var logToggle: TextView
     private val logSb = StringBuilder()
+    private var logExpanded = false
+    private var logScroll: ScrollView? = null
 
-    private lateinit var resetBtn: View
+    private var resetBtn: View? = null
     private lateinit var wireBtn: View
     private lateinit var restartBtn: View
     private lateinit var installBtn: View
@@ -142,132 +138,125 @@ class PluginManagerActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui.BG)
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(20), dp(12), dp(20), dp(10))
         }
 
-        // ---- 头部：标题 + 服务状态 + 刷新 ----
-        val header = LinearLayout(this).apply {
+        // 统一页头：返回 + 标题/副标题，右侧刷新图标按钮。
+        root.addView(Ui.subpageHeader(
+            this, "插件与扩展", "内置组件与在线扩展",
+            onBack = { finish() },
+            trailing = Ui.iconButton(this, R.drawable.ic_ux_update, "刷新插件状态", { onManualRefresh() }, tint = Ui.BRAND)
+        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        servicePill = Ui.badge(this, "检测中", Ui.TEXT_SECONDARY)
+        root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        header.addView(TextView(this).apply {
-            text = "插件管理"
-            textSize = 22f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_PRIMARY)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        servicePill = Ui.pill(this, "○ dsh 检测中", Ui.TEXT_MUTED)
-        header.addView(servicePill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { rightMargin = dp(8) })
-        header.addView(Ui.button(this, "刷新", { onManualRefresh() }, filled = false, compact = true).apply {
-            minWidth = dp(64); textSize = 12.5f
-        })
-        root.addView(header, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        root.addView(TextView(this).apply {
-            text = "内置插件随 app 自动装配；在线安装走官方 dsh plugin --profile web add"
-            textSize = 12f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(0, dp(2), 0, 0)
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
+            addView(servicePill)
+            addView(TextView(this@PluginManagerActivity).apply {
+                text = "内置随包校验 · 在线安装走官方 dsh plugin"
+                textSize = 12f
+                setTextColor(Ui.TEXT_SECONDARY)
+                setPadding(dp(10), 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
 
-        // ---- 操作进度条 ----
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
             visibility = View.GONE
             indeterminateTintList = android.content.res.ColorStateList.valueOf(Ui.BRAND)
         }
-        root.addView(progress, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(6)
-        ).apply { topMargin = dp(8) })
+        root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(8) })
 
-        // ---- 动态列表（概览/内置/预设/在线扩展/引导卡全部在此重建）----
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val listScroll = ScrollView(this).apply { addView(listBox) }
-        root.addView(listScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { topMargin = dp(8) })
+        root.addView(ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listBox)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
 
-        // ---- 可折叠日志 ----
-        root.addView(buildLogCard(), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
-
+        root.addView(buildLogCard(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         return root
     }
 
-    /** 日志卡：标题行点击折叠/展开；内容固定高度滚动。 */
+    /** 日志卡：默认折叠释放空间，执行操作时自动展开；等宽输出可复制。 */
     private fun buildLogCard(): View {
-        val card = Ui.card(this, radiusDp = 12, background = Ui.SURFACE_CONTAINER_LOW, elevationDp = 0f)
+        val card = Ui.card(this, radiusDp = 16, background = Ui.SURFACE_CONTAINER_LOW,
+            stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
+            setContentPadding(dp(10), dp(2), dp(6), dp(8))
+        }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setPadding(dp(4), 0, 0, 0)
         }
         head.addView(TextView(this).apply {
-            text = "日志"
-            textSize = 12f
+            text = "运行日志"
+            textSize = 12.5f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_SECONDARY)
-            letterSpacing = 0.06f
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         logToggle = TextView(this).apply {
-            text = "▾ 收起"
-            textSize = 11.5f
+            text = "展开"
+            textSize = 12f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.BRAND)
+            setPadding(dp(10), dp(12), dp(10), dp(12))
         }
         head.addView(logToggle)
+        head.addView(Ui.iconButton(this, R.drawable.ic_ux_copy_log, "复制运行日志", {
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("插件管理日志", logSb.toString()))
+            toast("已复制运行日志")
+        }, tint = Ui.TEXT_SECONDARY, tonal = false), LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(head)
 
-        logBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        logBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
         logView = TextView(this).apply {
-            textSize = 11f
+            textSize = 12f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setTextIsSelectable(true)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        val logScroll = ScrollView(this).apply {
-            addView(logView, ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
+        val scroll = ScrollView(this).apply {
+            addView(logView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        logBody.addView(logScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(140)
-        ).apply { topMargin = dp(4) })
+        logScroll = scroll
+        logBody.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(136)).apply { topMargin = dp(2) })
         col.addView(logBody)
-
-        head.setOnClickListener {
-            val expanded = logBody.visibility == View.VISIBLE
-            logBody.visibility = if (expanded) View.GONE else View.VISIBLE
-            logToggle.text = if (expanded) "▸ 展开" else "▾ 收起"
-            if (!expanded) logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
-        }
-
+        logExpanded = false
+        head.setOnClickListener { setLogExpanded(!logExpanded) }
         card.addView(col)
         return card
+    }
+
+    private fun setLogExpanded(expanded: Boolean) {
+        if (!::logBody.isInitialized || !::logToggle.isInitialized) return
+        logExpanded = expanded
+        logBody.visibility = if (expanded) View.VISIBLE else View.GONE
+        logToggle.text = if (expanded) "收起" else "展开"
+        logToggle.contentDescription = if (expanded) "收起运行日志" else "展开运行日志"
+        if (expanded) logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
     // ── 状态与列表渲染 ────────────────────────────────────
 
     private fun refreshServiceState() {
         thread {
-            val up = runCatching { DshFlow.isWebUp() }.getOrDefault(false)
+            val up = runCatching { DshFlow.isWebUp(this) }.getOrDefault(false)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                servicePill.text = if (up) "● dsh 运行中" else "○ dsh 已停止"
-                servicePill.setTextColor(if (up) Ui.SUCCESS else Ui.TEXT_MUTED)
-                servicePill.background = Ui.rounded(
-                    this, Ui.withAlpha(if (up) Ui.SUCCESS else Ui.TEXT_MUTED, 0x1A), 8,
-                    if (up) Ui.SUCCESS else Ui.TEXT_MUTED, 1
-                )
+                val color = if (up) Ui.SUCCESS else Ui.TEXT_SECONDARY
+                servicePill.text = if (up) "dsh 运行中" else "dsh 已停止"
+                servicePill.setTextColor(color)
+                servicePill.background = Ui.rounded(this, Ui.withAlpha(color, 0x1F), 11, Ui.withAlpha(color, 0x55))
+                servicePill.contentDescription = if (up) "本地 dsh 服务运行中" else "本地 dsh 服务已停止"
             }
         }
     }
@@ -292,7 +281,7 @@ class PluginManagerActivity : AppCompatActivity() {
             return
         }
 
-        // 骨架先上屏；重活（30MB prebuilt.tgz 的 tar 探测等）全部移到后台——
+        // 骨架先上屏；重活（prebuilt.tgz 的 tar 探测等）全部移到后台——
         // 此前在主线程同步扫描曾把主线程卡过 ANR 阈值，被 ColorOS 直接杀进程（表现为闪退）
         listBox.addView(buildOverviewSkeleton())
         listBox.addView(sectionHeader("内置插件", null))
@@ -332,17 +321,17 @@ class PluginManagerActivity : AppCompatActivity() {
         listBox.removeAllViews()
         listBox.addView(buildOverviewCard(bundled.size, extras.size, issues))
 
-        listBox.addView(sectionHeader("内置插件", "${bundled.size} 个"))
+        listBox.addView(sectionHeader("内置组件", bundled.size.toString() + " 个"))
         for ((id, h, ver) in bundled) {
             val status: String
             val actions = mutableListOf<Pair<String, () -> Unit>>()
             when {
                 !h.dirExists -> {
-                    status = if (h.srcOk) "缺失 · 可修复" else "未内置（构建产物缺失）"
+                    status = if (h.srcOk) "缺失 · 可修复" else "未内置"
                     if (h.srcOk) actions.add("恢复" to { repairSingle(id) })
                 }
                 !h.healthy -> {
-                    status = if (h.srcOk) "已损坏 · 可修复" else "已损坏（无内置源）"
+                    status = if (h.srcOk) "已损坏 · 可修复" else "已损坏"
                     if (h.srcOk) actions.add("修复" to { repairSingle(id) })
                 }
                 !h.wired -> {
@@ -354,14 +343,23 @@ class PluginManagerActivity : AppCompatActivity() {
             listBox.addView(makeCard(id, BUNDLED_DESC[id] ?: "", ver, status, actions))
         }
 
-        listBox.addView(sectionHeader("路由预设", null))
+        listBox.addView(sectionHeader("路由预设", "内置"))
         listBox.addView(makeCard(
             PRESET_DIR, PRESET_DESC, "preset",
-            if (presetOk) "已安装（agent-presets）" else "待装配",
+            if (presetOk) "已安装" else "待装配",
             if (presetOk) emptyList() else listOf("重新装配" to { rewireBuiltins() })
         ))
 
-        listBox.addView(sectionHeader("在线扩展", "${extras.size} 个"))
+        listBox.addView(sectionHeader("已安装的在线扩展", extras.size.toString() + " 个"))
+        if (extras.isEmpty()) {
+            listBox.addView(TextView(this).apply {
+                text = "还没有在线扩展。可以从下方安装，或在首次安装时选择预装插件。"
+                textSize = 12.5f
+                setTextColor(Ui.TEXT_SECONDARY)
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(dp(2), dp(2), dp(2), dp(8))
+            })
+        }
         for (info in extras) {
             listBox.addView(makeCard(info.name, info.desc, info.version, "已装配", listOf("卸载" to { uninstall(info.name) })))
         }
@@ -370,48 +368,66 @@ class PluginManagerActivity : AppCompatActivity() {
 
     /** 健康检测期间的概览占位。 */
     private fun buildOverviewSkeleton(): View {
-        val card = Ui.card(this, radiusDp = 16, background = Ui.SURFACE_CONTAINER_HIGH, elevationDp = 1f)
+        val card = Ui.card(this, radiusDp = 24, background = Ui.SURFACE_CONTAINER_HIGH,
+            stroke = Ui.withAlpha(Ui.OUTLINE, 0xAA), elevationDp = 0f).apply {
+            setContentPadding(dp(18), dp(18), dp(18), dp(18))
+        }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(this).apply {
             text = "正在扫描插件健康状态…"
-            textSize = 14f
+            textSize = 17f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_SECONDARY)
+            setTextColor(Ui.TEXT_PRIMARY)
         })
         col.addView(TextView(this).apply {
-            text = "目录 · package.json · 装配状态 · 内置源可用性"
-            textSize = 11.5f
-            setTextColor(Ui.TEXT_MUTED)
-            setPadding(0, dp(4), 0, 0)
+            text = "正在检查目录、包元数据、装配状态与内置源。"
+            textSize = 12.5f
+            setTextColor(Ui.TEXT_SECONDARY)
+            setPadding(0, dp(5), 0, 0)
         })
         card.addView(col)
         return card
     }
 
     private fun sectionHeader(title: String, count: String?): View =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
+        Ui.sectionHeading(this, title, count).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14); bottomMargin = dp(6) }
-            addView(Ui.sectionLabel(this@PluginManagerActivity, title),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (count != null) addView(TextView(this@PluginManagerActivity).apply {
-                text = count
-                textSize = 11f
-                setTextColor(Ui.TEXT_MUTED)
-            })
+            ).apply { topMargin = dp(20); bottomMargin = dp(9) }
         }
 
-    /** 概览卡：数量总览 + 异常明细 + 主操作行。 */
+    /** 健康总览：一句话结论 + 三项指标 + 主次分明的维护动作。 */
     private fun buildOverviewCard(bundledCount: Int, extraCount: Int, issues: List<Pair<String, String>>): View {
-        val card = Ui.card(this, radiusDp = 16, background = Ui.SURFACE_CONTAINER_HIGH, elevationDp = 1f)
+        resetBtn = null
+        val card = Ui.card(this, radiusDp = 24, background = Ui.SURFACE_CONTAINER_HIGH,
+            stroke = Ui.withAlpha(if (issues.isEmpty()) Ui.SUCCESS else Ui.WARNING, 0x55), elevationDp = 0f).apply {
+            setContentPadding(dp(18), dp(16), dp(18), dp(16))
+        }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val headline = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        headline.addView(TextView(this).apply {
+            text = if (issues.isEmpty()) "全部正常" else "发现 " + issues.size + " 项需要处理"
+            textSize = 20f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Ui.TEXT_PRIMARY)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headline.addView(Ui.badge(this, if (issues.isEmpty()) "健康" else "需处理", if (issues.isEmpty()) Ui.SUCCESS else Ui.WARNING))
+        col.addView(headline)
+        col.addView(TextView(this).apply {
+            text = if (issues.isEmpty()) "内置组件与预设已装配，可在下方查看详情。" else "先尝试一键修复；失败时展开底部日志查看详情。"
+            textSize = 12.5f
+            setTextColor(Ui.TEXT_SECONDARY)
+            setPadding(0, dp(4), 0, 0)
+        })
 
         val countsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
         }
         fun countBlock(num: Int, label: String, color: Int) {
             countsRow.addView(LinearLayout(this).apply {
@@ -420,94 +436,87 @@ class PluginManagerActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 addView(TextView(this@PluginManagerActivity).apply {
                     text = num.toString()
-                    textSize = 20f
+                    textSize = 23f
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     setTextColor(color)
                     gravity = android.view.Gravity.CENTER
                 })
                 addView(TextView(this@PluginManagerActivity).apply {
                     text = label
-                    textSize = 11f
-                    setTextColor(Ui.TEXT_MUTED)
+                    textSize = 12f
+                    setTextColor(Ui.TEXT_SECONDARY)
                     gravity = android.view.Gravity.CENTER
+                    setPadding(0, dp(1), 0, 0)
                 })
             })
         }
-        countBlock(bundledCount, "内置", Ui.TEXT_PRIMARY)
+        countBlock(bundledCount, "内置组件", Ui.TEXT_PRIMARY)
         countBlock(extraCount, "在线扩展", Ui.TEXT_PRIMARY)
-        countBlock(issues.size, "异常", if (issues.isEmpty()) Ui.SUCCESS else Ui.DANGER)
-        col.addView(countsRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
+        countBlock(issues.size, "待处理", if (issues.isEmpty()) Ui.SUCCESS else Ui.WARNING)
+        col.addView(countsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         if (issues.isNotEmpty()) {
             col.addView(TextView(this).apply {
-                text = issues.take(3).joinToString("\n") { "· ${it.first}：${it.second}" } +
-                    if (issues.size > 3) "\n· …共 ${issues.size} 项" else ""
-                textSize = 11.5f
+                text = issues.take(3).joinToString("\n") { "· " + PluginDisplay.title(it.first) + "：" + it.second } +
+                    if (issues.size > 3) "\n· 另有 " + (issues.size - 3) + " 项，详见日志" else ""
+                textSize = 12.5f
                 setTextColor(Ui.WARNING)
-                setPadding(0, dp(6), 0, 0)
                 setLineSpacing(dp(2).toFloat(), 1f)
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
-        }
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        fun addBtn(b: View, hasRightMargin: Boolean) {
-            btnRow.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-                if (hasRightMargin) rightMargin = dp(6)
+                background = Ui.rounded(this@PluginManagerActivity, Ui.withAlpha(Ui.WARNING, 0x14), 12)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
             })
         }
+
+        fun fullButton(b: View, topDp: Int) {
+            col.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(topDp) })
+        }
         if (issues.isNotEmpty()) {
-            // 异常态三钮：一键重置修复（主） / 重新装配 / 重启服务
-            resetBtn = Ui.button(this, "⚡ 一键重置修复", { resetBuiltins() }, filled = true)
+            resetBtn = Ui.button(this, "一键重置修复", { resetBuiltins() }, filled = true).apply { textSize = 14.5f; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            fullButton(resetBtn!!, 14)
             wireBtn = Ui.button(this, "重新装配", { rewireBuiltins() }, filled = false)
             restartBtn = Ui.button(this, "重启服务", { restartFlow() }, filled = false)
-            addBtn(resetBtn, true)
-            addBtn(wireBtn, true)
-            addBtn(restartBtn, false)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(wireBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(8) })
+            row.addView(restartBtn, LinearLayout.LayoutParams(0, dp(46), 1f))
+            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         } else {
-            // 正常态两钮：旧实现把 resetBtn 又赋成了重复的「重新装配」且无条件加入行内，
-            // 导致页面上出现两个功能相同的「重新装配」；此处不再创建 resetBtn
-            // （setBusy 已按 isInitialized 逐个判空，lateinit 未初始化安全）
-            wireBtn = Ui.button(this, "⚡ 重新装配", { rewireBuiltins() }, filled = true)
-            restartBtn = Ui.button(this, "重启服务", { restartFlow() }, filled = false)
-            addBtn(wireBtn, true)
-            addBtn(restartBtn, false)
+            wireBtn = Ui.button(this, "重新装配内置组件", { rewireBuiltins() }, filled = true).apply { textSize = 14.5f; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            restartBtn = Ui.button(this, "重启本地服务", { restartFlow() }, filled = false)
+            fullButton(wireBtn, 14)
+            fullButton(restartBtn, 8)
         }
-        col.addView(btnRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
 
         card.addView(col)
         return card
     }
 
-    /** 未就绪引导卡：一键走完整自动安装引擎。 */
+    /** 未就绪引导卡：清晰说明并复用完整自动安装引擎。 */
     private fun buildBootstrapCard(): View {
-        val card = Ui.card(this, radiusDp = 16, background = Ui.SURFACE_CONTAINER_HIGH, stroke = Ui.WARNING, elevationDp = 1f)
+        val card = Ui.card(this, radiusDp = 24, background = Ui.SURFACE_CONTAINER_HIGH,
+            stroke = Ui.withAlpha(Ui.WARNING, 0x77), elevationDp = 0f).apply {
+            setContentPadding(dp(18), dp(18), dp(18), dp(18))
+        }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(Ui.badge(this, "尚未安装", Ui.WARNING), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(TextView(this).apply {
-            text = "插件源尚未就绪"
-            textSize = 15f
+            text = "先准备运行环境"
+            textSize = 20f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_PRIMARY)
+            setPadding(0, dp(12), 0, 0)
         })
         col.addView(TextView(this).apply {
-            text = "首次使用请先完成自动安装：解压内置 Node → npm 安装 dsh → 装配内置插件 → 启动服务。\n全程需联网，约几分钟。"
-            textSize = 12f
+            text = "自动安装会解压内置 Node、在线获取 DSH、装配四个内置组件并启动服务，全程需联网。完成后这里会显示组件健康状态。"
+            textSize = 13f
             setTextColor(Ui.TEXT_SECONDARY)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, dp(6), 0, dp(10))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(7), 0, dp(16))
         })
         col.addView(Ui.button(this, "自动安装并启动", { bootstrapNow() }, filled = true).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+            textSize = 15f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         card.addView(col)
         return card
@@ -532,44 +541,60 @@ class PluginManagerActivity : AppCompatActivity() {
     // ── 卡片工厂 ──────────────────────────────────────────
 
     private fun makeCard(name: String, desc: String, ver: String, status: String, actions: List<Pair<String, () -> Unit>>): View {
-        val card = Ui.card(this, radiusDp = 14, background = Ui.SURFACE_CONTAINER, elevationDp = 1f)
-        card.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) }
-
+        val friendlyTitle = PluginDisplay.title(name)
+        val card = Ui.card(this, radiusDp = 18, background = Ui.SURFACE_CONTAINER,
+            stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
+            setContentPadding(dp(14), dp(13), dp(14), dp(12))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.TOP
+        }
+        val iconBadge = android.widget.FrameLayout(this).apply {
+            background = Ui.rounded(this@PluginManagerActivity, Ui.withAlpha(Ui.BRAND, 0x1F), 12, Ui.withAlpha(Ui.BRAND, 0x36))
+        }
+        iconBadge.addView(android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.ic_ux_plugins)
+            imageTintList = android.content.res.ColorStateList.valueOf(Ui.BRAND)
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, android.widget.FrameLayout.LayoutParams(dp(20), dp(20), android.view.Gravity.CENTER))
+        row.addView(iconBadge, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(11); topMargin = dp(1) })
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        card.addView(content, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
 
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
         titleRow.addView(TextView(this).apply {
-            text = name
+            text = friendlyTitle
             textSize = 15f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_PRIMARY)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        titleRow.addView(TextView(this).apply {
-            text = ver
-            textSize = 11f
-            setTextColor(Ui.TEXT_MUTED)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(6) }
-        })
-        titleRow.addView(Ui.pill(this, status, statusColor(status)))
+            setLineSpacing(dp(1).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        titleRow.addView(Ui.badge(this, status, statusColor(status)))
         content.addView(titleRow)
+
+        val metaParts = mutableListOf<String>()
+        if (friendlyTitle != name) metaParts.add(name)
+        if (ver.isNotBlank() && ver != "preset" && !ver.startsWith("未知")) metaParts.add(ver)
+        if (metaParts.isNotEmpty()) content.addView(TextView(this).apply {
+            text = metaParts.joinToString(" · ")
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(Ui.TEXT_MUTED)
+            setPadding(0, dp(3), 0, 0)
+        })
 
         if (desc.isNotEmpty()) {
             content.addView(TextView(this).apply {
                 text = desc
-                textSize = 12f
+                textSize = 12.5f
                 setTextColor(Ui.TEXT_SECONDARY)
-                setPadding(0, dp(4), 0, 0)
-                setLineSpacing(dp(1).toFloat(), 1f)
+                setPadding(0, dp(5), 0, 0)
+                setLineSpacing(dp(2).toFloat(), 1f)
             })
         }
         if (actions.isNotEmpty()) {
@@ -578,53 +603,69 @@ class PluginManagerActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, 0)
             }
             for ((label, fn) in actions) {
-                actRow.addView(Ui.button(this, label, { fn() }, filled = false, compact = true).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { rightMargin = dp(6) }
-                })
+                val isDanger = label == "卸载"
+                val b = Ui.button(this, label, { fn() }, filled = false, color = if (isDanger) Ui.DANGER else Ui.BRAND)
+                b.textSize = 13.5f
+                b.minimumWidth = dp(72)
+                actRow.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { rightMargin = dp(8) })
             }
             content.addView(actRow)
         }
+        row.addView(content, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(row)
         return card
     }
 
-    /** 在线安装入口卡：仓库输入 + 安装按钮（内联在「在线扩展」区尾部）。 */
+    /** 在线安装入口：清晰的深色输入表面 + 显式主按钮，保留仓库校验与官方 add 逻辑。 */
     private fun buildInstallCard(): View {
-        val card = Ui.card(this, radiusDp = 14, background = Ui.SURFACE_CONTAINER_LOW, elevationDp = 0f)
+        val card = Ui.card(this, radiusDp = 20, background = Ui.SURFACE_CONTAINER,
+            stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(12) }
+            setContentPadding(dp(16), dp(16), dp(16), dp(16))
+        }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(this).apply {
-            text = "从 GitHub 仓库安装"
-            textSize = 13f
+            text = "从 GitHub 安装"
+            textSize = 16f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Ui.TEXT_PRIMARY)
+        })
+        col.addView(TextView(this).apply {
+            text = "输入 owner/repo 或完整仓库地址，通过官方 dsh plugin 在线安装。仅安装你信任的来源。"
+            textSize = 12.5f
             setTextColor(Ui.TEXT_SECONDARY)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(5), 0, dp(10))
         })
         input = EditText(this).apply {
-            hint = "owner/repo 或 https://github.com/owner/repo"
-            textSize = 13f
+            hint = "例如 owner/repo"
+            textSize = 14f
             setTextColor(Ui.TEXT_PRIMARY)
             setHintTextColor(Ui.TEXT_MUTED)
-            background = Ui.rounded(this@PluginManagerActivity, Ui.SURFACE_INPUT, 10, Ui.OUTLINE)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = Ui.rounded(this@PluginManagerActivity, Ui.SURFACE_INPUT, 14, Ui.withAlpha(Ui.OUTLINE, 0xCC))
+            setPadding(dp(14), 0, dp(14), 0)
+            setSingleLine(true)
             maxLines = 1
-            inputType = android.text.InputType.TYPE_CLASS_TEXT
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            contentDescription = "GitHub 插件仓库地址"
+            setOnEditorActionListener { _, actionId, event ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                    (event != null && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN)
+                ) {
+                    installFromRepo()
+                    true
+                } else false
+            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
         }
         col.addView(input)
         installBtn = Ui.button(this, "安装 / 更新", { installFromRepo() }, filled = true).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) }
+            textSize = 14.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
         col.addView(installBtn)
-        col.addView(TextView(this).apply {
-            text = "特殊适配：$ROUTING_REPO（聚合装配）"
-            textSize = 10.5f
-            setTextColor(Ui.TEXT_MUTED)
-            setPadding(0, dp(6), 0, 0)
-        })
         card.addView(col)
         return card
     }
@@ -643,7 +684,7 @@ class PluginManagerActivity : AppCompatActivity() {
             progress.visibility = if (b) View.VISIBLE else View.GONE
             // 引导卡路径（插件源未就绪）不会创建主操作按钮：逐个判 isInitialized 防崩
             val btns = mutableListOf<View>()
-            if (::resetBtn.isInitialized) btns.add(resetBtn)
+            resetBtn?.let { btns.add(it) }
             if (::wireBtn.isInitialized) btns.add(wireBtn)
             if (::restartBtn.isInitialized) btns.add(restartBtn)
             if (::installBtn.isInitialized) btns.add(installBtn)
@@ -651,13 +692,19 @@ class PluginManagerActivity : AppCompatActivity() {
                 it.isEnabled = !b
                 it.alpha = if (b) 0.5f else 1f
             }
+            // 开始操作自动展开日志，让安装/修复过程可见；结束后保持展开供查看结果。
+            if (b) setLogExpanded(true)
         }
     }
 
     private fun appendLog(m: String) {
         logSb.append("${System.currentTimeMillis() % 100000}\t$m\n")
         if (logSb.length > 20000) logSb.delete(0, logSb.length / 2)
-        runOnUiThread { logView.text = logSb.toString() }
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::logView.isInitialized) return@runOnUiThread
+            logView.text = logSb.toString()
+            if (logExpanded) logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+        }
     }
 
     /** 后台线程安全版列表刷新。 */
@@ -812,13 +859,7 @@ class PluginManagerActivity : AppCompatActivity() {
             appendLog("仓库格式无效：$raw（应形如 owner/repo 或 https://github.com/owner/repo）")
             return
         }
-        when (repo) {
-            ROUTING_REPO -> {
-                appendLog(">> 特殊适配安装 $repo …")
-                runRoutingSuite()
-            }
-            else -> runDshPlugin(listOf("add", "github:$repo"), "安装 $repo")
-        }
+        runDshPlugin(listOf("add", "github:$repo"), "安装 $repo")
     }
 
     private fun parseRepo(raw: String): String? {
@@ -1011,36 +1052,6 @@ class PluginManagerActivity : AppCompatActivity() {
             put("DSH_APK_VER", apkVer.toString())
         }
         return runProcess(cmd, env, label)
-    }
-
-    /** yjh051108/dsh-routing-suite 特殊适配：走 routing-suite.mjs。 */
-    private fun runRoutingSuite() {
-        setBusy(true)
-        Thread {
-            try {
-                ensureHarnessTools()
-                appendLog(">> 特殊适配安装/更新 dsh-routing-suite…")
-                val script = File(filesDir, "routing-suite.mjs")
-                assets.open("routing-suite.mjs").use { input ->
-                    script.outputStream().use { output -> input.copyTo(output) }
-                }
-                val node = File(File(nodeDir, "bin"), "node")
-                val cmd = "${node.absolutePath} ${script.absolutePath}"
-                val env = baseEnv().apply {
-                    put("DSH_PREFIX", dshPrefix().absolutePath)
-                    put("DSH_PROFILE", "web")
-                    put("DSH_ROUTING_REPO", ROUTING_REPO)
-                    put("DSH_ROUTING_DIR", File(filesDir, "routing-suite").absolutePath)
-                }
-                val code = runProcess(cmd, env, "routing-suite 特殊安装")
-                appendLog(if (code == 0) "   ✓ routing-suite 安装/更新完成" else "   ✗ routing-suite 安装/更新失败（exit=$code）")
-                refreshListSafe()
-            } catch (t: Throwable) {
-                appendLog("routing-suite 异常: ${t.message}")
-            } finally {
-                setBusy(false)
-            }
-        }.start()
     }
 
     /** 卸载：官方 dsh plugin --profile web remove <package>。 */
