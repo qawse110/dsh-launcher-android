@@ -72,6 +72,10 @@ object TermuxEnv {
             add("TMPDIR" to File(ctx.filesDir, "tmp").absolutePath)
             add("OPENSSL_CONF" to "/dev/null")
             add("SSL_CERT_FILE" to "$usr/etc/tls/cert.pem")
+            // Termux x11 的 Chromium 安装于 lib/chromium/chrome，不会自动出现在 PATH；
+            // 显式交给 ego-browser runtime，未安装时不注入，保留其原有自动探测行为。
+            val chromium = File(usr, "lib/chromium/chrome")
+            if (chromium.isFile) add("EGO_LINUX_CHROME" to chromium.absolutePath)
             add("TERM" to "xterm-256color")
             add("PREFIX" to usr)
             ldPreload(ctx)?.let { add(it) }

@@ -44,12 +44,12 @@ class PluginManagerActivity : AppCompatActivity() {
         // 内置插件（随 APK 分发；首次 flow 已通过 dsh plugin add 装配）
         // 与 install-dsh.mjs 的 BUILTIN_PLUGINS 保持一致（4 个）
         val BUNDLED = setOf(
-            "dsh-mobile-nav", "dsh-net-proxy",
+            "dsh-web-mobile", "dsh-net-proxy",
             "dsh-status-bridge",
             "dsh-android-links",
         )
         val BUNDLED_DESC = mapOf(
-            "dsh-mobile-nav" to "窄屏抽屉与全宽会话，让手机端 WebUI 更好用",
+            "dsh-web-mobile" to "移动端界面适配：抽屉、手势、键盘、返回与平板兼容（上游 dsh-web-mobile）",
             "dsh-net-proxy" to "为联网工具配置独立代理，适配无法使用系统 VPN 的场景",
             "dsh-status-bridge" to "把 DSH 运行状态显示在悬浮窗与通知中",
             "dsh-android-links" to "将共享存储软链到 dsh home，方便浏览工作区文件",
@@ -1014,10 +1014,10 @@ class PluginManagerActivity : AppCompatActivity() {
     private fun syncExtraPluginsSource() {
         val apkVer = AssetSync.apkVersion(this)
         val dest = File(filesDir, "extra-plugins")
-        if (AssetSync.isSynced(this, "extra-plugins", dest, apkVer)) return
+        if (AssetSync.isSynced(this, "extra-plugins", "extra-plugins", dest, apkVer)) return
         try {
             if (AssetSync.copyAssetDir(this, "extra-plugins", dest, clearFirst = true)) {
-                AssetSync.markSyncedWithFingerprint(this, "extra-plugins", dest, apkVer)
+                AssetSync.markSynced(this, "extra-plugins", "extra-plugins", apkVer)
                 appendLog("   extra-plugins 源已同步（${dest.walkTopDown().count { it.isFile }} 个文件）")
             }
         } catch (t: Throwable) {
@@ -1034,10 +1034,10 @@ class PluginManagerActivity : AppCompatActivity() {
             return -1
         }
         val prebuilt = File(filesDir, "prebuilt.tgz")
-        if (AssetSync.isSynced(this, "prebuilt", prebuilt, apkVer)) {
+        if (AssetSync.isSynced(this, "prebuilt", "prebuilt.tgz", prebuilt, apkVer)) {
             appendLog("   内置插件源已是最新，跳过复制")
         } else if (AssetSync.copyAsset(this, "prebuilt.tgz", prebuilt)) {
-            AssetSync.markSyncedWithFingerprint(this, "prebuilt", prebuilt, apkVer)
+            AssetSync.markSynced(this, "prebuilt", "prebuilt.tgz", apkVer)
             appendLog("   内置插件源 ${prebuilt.length() / 1024 / 1024}MB")
         } else {
             appendLog("   WARN 无法复制 prebuilt.tgz，继续使用已有源")

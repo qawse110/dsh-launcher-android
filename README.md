@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.22.0**（versionCode 317）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.23.0**（versionCode 318）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -78,10 +78,12 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 
 | 插件 | 作用 |
 |---|---|
-| `dsh-mobile-nav` | Web 界面移动端导航适配 |
+| `dsh-web-mobile` | Web 界面移动端适配（官方包名由 `@dsh-external/dsh-mobile-nav` 改名；v3.4.1 支持 DSH 0.3.0-rc.4） |
 | `dsh-net-proxy` | 网络代理配置 |
 | `dsh-status-bridge` | dsh 运行状态桥接到悬浮窗/通知（本地 HTTP :3190） |
 | `dsh-android-links` | 在 dsh HOME 创建 `sdcard → /storage/emulated/0` 符号链接，让工作区目录浏览器直达 SD 卡（**零 dsh 文件改动**，替代旧源码补丁） |
+
+**移动端适配升级**：旧随包 `dsh-mobile-nav@0.1.9` 是上游改名重构前的快照；现内置官方 npm `dsh-web-mobile@3.4.1`（MIT，明确适配 DSH 0.3.0-rc.4）的运行期文件，来源与完整性见升级验收记录。该包改名后不在 `@dsh-external` 作用域，且宿主/客户端由旧单导航脚本扩展为抽屉手势、键盘/安全区、返回层级和会话删除路由等。原位升级由 `RETIRED_BUILTINS` 先调用官方 `dsh plugin remove` 注销旧 `link:`，确认后清理旧目录，再装配新包，避免双启用或影响用户自装插件。
 
 **已退役（v4.14.0）**：`dsh-vision`（可选视觉工具，SDK/模型接入不是核心启动必需）、`dsh-super-injector`（运行时注入器；仅用于第三方扩展开发，普通会话不需要）。同时停止提供依赖该 injector 的 `routing-suite` 特殊安装通道；独立的 `router-preset` 思维模式路由预设仍随包保留，在线扩展区仍可通用安装合规的 DSH 插件。若用户曾通过旧特殊通道安装 routing-suite，其扩展不会被静默卸载，但升级后失去随包 injector，需要自行提供上游兼容的构建。
 
@@ -145,6 +147,23 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## v4.23.0 移动端适配升级与 Android 兼容修复（versionCode 318）
+
+本版在 v4.22.0 基础上补齐 Android 端的会话持久化、已有 Chromium 接入与新版移动端界面，并修复升级时暴露的装配和返回键问题。
+
+- **移动端适配升级**：内置移动端插件由旧 `@dsh-external/dsh-mobile-nav@0.1.9` 升级为官方 npm `dsh-web-mobile@3.4.1`（MIT；3.4 线首个稳定版，适配 DSH 0.3.0-rc.4）。安装器通过官方 `dsh plugin remove` 原位注销旧链接并删除旧目录，再以官方 `dsh plugin add` 装配新包；其它自定义扩展保留。新包的运行期文件逐文件校验后装入内置归档。
+- **Android `flock` 修复**：[stub-dsh.mjs](app/src/main/assets/stub-dsh.mjs) 内嵌 NDK 编译的 arm64 Node-API 绑定，在检测到上游 `@deepseek-ai/node-addon-system/lib/flock.js` 时写入相邻的原生模块并替换为同契约包装器，保留真实非阻塞 `flock(fd, LOCK_EX | LOCK_NB)` 语义，供会话 jsonl/sqlite 持久化共用。上游 `flock.c`、许可证、构建说明与产物位于 [third_party/node-addon-system](third_party/node-addon-system/README.md)；不改 DSH npm 包。
+- **已有 Chromium 自动接入**：[TermuxEnv.kt](app/src/main/java/com/dsh/launcher/core/TermuxEnv.kt) 仅在应用私有 Termux 前缀的 `lib/chromium/chrome` 存在时，向 DSH 进程注入 `EGO_LINUX_CHROME` 绝对路径；不存在时不注入。**本版 APK 不包含也不自动下载 Chromium**：测试机上的 Chromium 159.0.8154.112 与 libc++ 30 是另行安装的运行环境，本版只解决已有浏览器的自动识别与接入，不是新用户一键安装浏览器功能。
+- **返回层级修复**：[WebViewActivity.kt](app/src/main/java/com/dsh/launcher/ui/WebViewActivity.kt) 先对可见抽屉、sheet、菜单或弹窗派发 Escape，并只在该次最上层目标实际关闭后消费返回；设置叠在抽屉上时只关设置，底层抽屉保留。上游插件 panel 的 `pushState` 在 Android WebView 中可能 `canGoBack=false`，因此检测 `history.state.mobilePanelExit` 后由页面 `history.back()` 回退，并确认 marker 清除或子页返回控件变化；插件列表、「更多」子页与抽屉可逐层返回，无浮层/历史时才回启动器。对不响应 Escape 的右侧面板标记不吞键，按兜底路径离开 WebView。
+- **同版本覆盖装配**：[AssetSync.kt](app/src/main/java/com/dsh/launcher/core/AssetSync.kt) 同时校验 APK 源资产与目标内容指纹，修复同一 versionCode 重建安装后仅比对旧目标指纹、误跳过新内置归档的问题；旧格式 marker 自动触发重拷。
+
+### v4.23.0 验证
+- **JVM 与构建**：`testDebugUnitTest assembleDebug assembleRelease` 在 v4.23.0/318 上 **BUILD SUCCESSFUL in 1m 5s**，**143/143 通过**（0 skipped、0 failures、0 errors）；`git diff --check` 退出 0；内嵌原生 `flock-arm64.node` 11,672 字节，SHA-256 `815783b38a2590988667e4c68764b0b5d52c1ff97886a37e235fda6cbdfb652f`。
+- **真实设备**（SHARP 803SH / Android 11 / arm64）：升级后经官方插件命令完成保留数据迁移，`files/plugins/dsh-web-mobile/package.json` 为 3.4.1，profile 仅引用新的内置移动端依赖；设备归档/安装器哈希与 APK 内资产一致。真实模型会话回归验证 Android 端可产生会话持久化文件并继续工具调用，`flock` 探针验证同进程/跨进程互斥与释放后重锁。
+- **移动端真机**：360×686 CSS 视口（DPR 3）下主页、左抽屉、设置底部 sheet 与插件面板可正常显示与操作。真实系统返回键验证：欢迎弹窗→仅关弹窗；抽屉→仅关抽屉；设置叠抽屉→设置、抽屉、启动器逐层；插件列表→真实返回留在 WebView 回主页，第二次才回启动器；插件列表→「更多」子页→第三次真实返回才回启动器。
+- **本地候选产物**（调试证书签名，不是 GitHub 正式资产）：Debug 82,429,888 字节，SHA-256 `50893512a25a09a4b84424716945cf53f8a82e2339514e836a990c8b4f8854d9`；Release 76,808,777 字节，SHA-256 `a8731877610f6f918ad9b5c39d92517fe48a4a8fde4038e0ff623e50546af485`。正式签名资产由 `v4.23.0` 标签触发的 Release APK 工作流生成；发布信息见本版末尾。
+- **未逐项验证的边界**：右侧文件面板真实打开/关闭未正向验证（仅验证不响应 Escape 的标记不吞返回）；输入法键盘弹出后的视口/遮挡未实测；上游 #302 复制按钮与 #306 任务详情弹窗比例未在真实会话操作复测；Chromium 自动识别只对已安装的测试机环境验证，未包含浏览器下载/安装流程。
 
 ## v4.22.0 悬浮窗重构与体验升级（versionCode 317）
 

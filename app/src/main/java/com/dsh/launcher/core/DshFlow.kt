@@ -250,21 +250,21 @@ object DshFlow {
             return false
         }
         val prebuilt = File(ctx.filesDir, "prebuilt.tgz")
-        if (AssetSync.isSynced(ctx, "prebuilt", prebuilt, apkVer)) {
+        if (AssetSync.isSynced(ctx, "prebuilt", "prebuilt.tgz", prebuilt, apkVer)) {
             fl("  内置插件源已是最新，跳过复制")
         } else if (AssetSync.copyAsset(ctx, "prebuilt.tgz", prebuilt)) {
-            AssetSync.markSyncedWithFingerprint(ctx, "prebuilt", prebuilt, apkVer)
+            AssetSync.markSynced(ctx, "prebuilt", "prebuilt.tgz", apkVer)
             fl("  内置插件源 ${prebuilt.length() / 1024 / 1024}MB")
         } else {
             fl("  WARN assets 无 prebuilt.tgz，继续使用已有插件源")
         }
         val extraPluginsDir = File(ctx.filesDir, "extra-plugins")
-        if (AssetSync.isSynced(ctx, "extra-plugins", extraPluginsDir, apkVer)) {
+        if (AssetSync.isSynced(ctx, "extra-plugins", "extra-plugins", extraPluginsDir, apkVer)) {
             fl("  额外桥接插件源已是最新，跳过复制")
         } else {
             try {
                 if (AssetSync.copyAssetDir(ctx, "extra-plugins", extraPluginsDir, clearFirst = true)) {
-                    AssetSync.markSyncedWithFingerprint(ctx, "extra-plugins", extraPluginsDir, apkVer)
+                    AssetSync.markSynced(ctx, "extra-plugins", "extra-plugins", apkVer)
                     val count = extraPluginsDir.walkTopDown().count { it.isFile }
                     fl("  额外桥接插件源 $count 个文件")
                     if (count == 0) fl("  WARN extra-plugins 复制后 0 个文件（assets 可能为空）")

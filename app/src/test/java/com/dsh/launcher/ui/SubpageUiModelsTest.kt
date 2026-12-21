@@ -25,6 +25,9 @@ class SubpageUiModelsTest {
         assertEquals("状态桥接", PluginDisplay.title("dsh-status-bridge"))
         assertEquals("网络代理", PluginDisplay.title("dsh-net-proxy"))
         assertEquals("路由预设", PluginDisplay.title("router-preset"))
+        assertEquals("移动端适配", PluginDisplay.title("dsh-web-mobile"))
+        assertEquals("移动端适配", PluginDisplay.title("dsh-mobile-nav"))
+        assertEquals("移动端适配", PluginDisplay.title("@dsh-external/dsh-mobile-nav"))
     }
 
     @Test fun `preinstall packages reuse catalog titles and unknown ids stay visible`() {

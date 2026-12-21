@@ -60,25 +60,27 @@ const OUT = join(FILES_DIR, 'install_log.txt');
 const OUT_SHARED = '/sdcard/Download/DshLauncher/install_log.txt';
 // 随 APK 默认装配的精简集合：只保留平台基础能力与不可替代的价值功能。
 const BUILTIN_PLUGINS = [
-  'dsh-mobile-nav',
+  'dsh-web-mobile',
   'dsh-net-proxy',
   'dsh-status-bridge',
   'dsh-android-links',
 ];
 const BUILTIN_NAMES = new Set([
-  '@dsh-external/dsh-mobile-nav',
+  'dsh-web-mobile',
   'dsh-net-proxy',
   '@dsh-external/dsh-status-bridge',
   '@dsh-external/dsh-android-links',
 ]);
 const BUILTIN_IDS = new Set([
-  'dsh-mobile-nav',
+  'dsh-web-mobile',
   'net-proxy',
   'dsh-status-bridge',
   'dsh-android-links',
 ]);
 // 退役插件：不再随包、不再默认装配；保留包名/旧 patch id 仅用于原位升级清理。
 const RETIRED_BUILTINS = [
+  // 2026-12-21：移动端适配上游已改名 dsh-web-mobile 并重构至 3.x；旧 @dsh-external/dsh-mobile-nav 先官方注销再删除。
+  { dir: 'dsh-mobile-nav', names: ['@dsh-external/dsh-mobile-nav'], ids: ['dsh-mobile-nav'] },
   { dir: 'dsh-llm-codebuddy', names: ['dsh-llm-codebuddy'], ids: ['llm-codebuddy'] },
   { dir: 'dsh-provider-headers', names: ['dsh-provider-headers'], ids: ['provider-headers'] },
   { dir: 'dsh-vision', names: ['@dsh-external/dsh-vision'], ids: ['dsh-vision'] },
@@ -515,7 +517,9 @@ function extractPlugins() {
     // 避免精简归档后残留旧文档与废弃插件；node_modules 桥接和用户自装插件不动。
     // 只清仍在役的随包源以更新运行期文件；退役项交给 retireBuiltins 先注销 profile 再删除，
     // 不能在此提前删目录，否则注销失败时旧 profile 会指向已消失的插件。
-    for (const stale of ['dsh-mobile-nav', 'dsh-net-proxy']) {
+    // 在役内置源先清旧文件再解包（避免合集精简后残留旧模块）；dsh-mobile-nav 是已退役项，
+    // 不能在此提前删：留给 retireBuiltins 官方注销成功后再清目录。
+    for (const stale of ['dsh-web-mobile', 'dsh-net-proxy']) {
       try { rmSync(join(PLUGINS_DIR, stale), { recursive: true, force: true }); } catch {}
     }
     let extractedFiles = untarWithPrefix(buf, PLUGINS_DIR, 'third_party');

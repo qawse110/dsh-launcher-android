@@ -47,6 +47,30 @@ class WebViewActivity : AppCompatActivity() {
     /** 网页文件选择器的回调：只在选择器打开期间持有，取消、异常或销毁时必须归还 null 防止网页输入框卡死。 */
     private var fileChooserCallback: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
 
+    /** 系统返回正在询问页面的短窗口，防止连按把同一浮层关闭两次或穿透回启动器。 */
+    private var backPending = false
+
+    /**
+     * dsh-web-mobile v3.4.x 的返回约定：可见抽屉/sheet/菜单由 Escape 关闭，
+     * 占据主区的侧栏 panel 通过 pushState 让浏览器 history 承接返回。
+     * 原生层不假定某个标记一定响应 Escape：记录本次最上层对象，派发后只复查它是否真的关闭；
+     * 底层抽屉仍打开时，关闭其上的设置 sheet 也算本次返回已消费。
+     */
+    private val webBackScript = "(function(){\n  var w=window,d=document;\n  var visible=function(el){\n    if(!el||!el.isConnected)return false;\n    var s=w.getComputedStyle(el);\n    if(!s||s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse'||parseFloat(s.opacity)===0)return false;\n    var r=el.getBoundingClientRect();\n    return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<w.innerWidth&&r.top<w.innerHeight;\n  };\n  var layers=[];\n  var push=function(el){if(visible(el)&&layers.indexOf(el)<0)layers.push(el);};\n  var add=function(sel){try{Array.prototype.forEach.call(d.querySelectorAll(sel),push);}catch(e){}};\n  add('[role=\"dialog\"]');add('[role=\"menu\"]');add('[aria-modal=\"true\"]');add('[data-mobile-nav=\"file-picker\"]');\n  var frame=d.querySelector('[data-mobile-nav=\"frame\"]');\n  var frameLayer=null,frameKind='';\n  if(frame&&frame.hasAttribute('data-sidebar-collapsed')===false){frameLayer=frame;frameKind='drawer';}\n  else if(frame&&frame.hasAttribute('data-mobile-nav-right-open')){frameLayer=frame;frameKind='right';}\n  var hasLayer=layers.length>0||!!frameLayer;\n  if(!hasLayer){w.__dshLauncherBackLayer=null;return 0;}\n  // 记录本次尝试关闭的最上层对象；复查看它是否真的关闭，而不是要求底下所有层一起消失。\n  var primary=layers.length?layers[layers.length-1]:frameLayer;\n  w.__dshLauncherBackLayer={el:primary,kind:layers.length?'element':frameKind};\n  var target=d.activeElement;\n  if(!target||target===d.body||target===d.documentElement)target=primary;\n  var ev=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});\n  try{target.dispatchEvent(ev);}catch(e){return 2;}\n  return 1;\n})()"
+
+    /** 返回复查：本次尝试关闭的最上层对象是否仍可见；不要求同时检查其它底层。 */
+    private val webBackOverlayScript = "(function(){\n  var w=window,b=w.__dshLauncherBackLayer;\n  if(!b)return false;\n  var el=b.el;\n  if(!el||!el.isConnected)return false;\n  if(b.kind==='drawer')return el.hasAttribute('data-sidebar-collapsed')===false;\n  if(b.kind==='right')return el.hasAttribute('data-mobile-nav-right-open');\n  var s=w.getComputedStyle(el);\n  if(!s||s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse'||parseFloat(s.opacity)===0)return false;\n  var r=el.getBoundingClientRect();\n  return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<w.innerWidth&&r.top<w.innerHeight;\n})()"
+
+    /**
+     * 真机实测：上游 panel 的 pushState 已置 history.state.mobilePanelExit=true，但 WebView.canGoBack() 仍为 false。
+     * 仅在页面明确标记了该历史条目时才调用 history.back()，并记录进入前的宿主子页返回控件签名。
+     */
+    private val webHistoryBackScript = "(function(){\n  var s=history.state;\n  if(!s||s.mobilePanelExit!==true)return 0;\n  var subpage=function(){\n    var c=document.querySelector(\"section[data-plugin-panel] button[class*=\\\"_moreBack\\\"],section[data-plugin-panel] [data-plugin-detail] button[class*=\\\"_crumb\\\"],section[data-plugin-panel] [data-plugin-item-detail] button[class*=\\\"_crumb\\\"],section[data-plugin-panel] [data-plugin-row-detail] button[class*=\\\"_crumb\\\"]\");\n    return c?(String(c.className)+'|'+(c.innerText||c.textContent||'').trim()):'';\n  };\n  window.__dshLauncherHistoryBackSig=subpage();\n  try{history.back();return 1;}catch(e){return 0;}\n})()"
+
+    /** 历史回退复查：marker 清除（退出 panel）或子页返回控件签名变化（上移一级）才算消费；约 100ms 一次。 */
+    private val webHistoryBackStateScript = "(function(){\n  var before=window.__dshLauncherHistoryBackSig;\n  if(typeof before!=='string')return false;\n  var s=history.state;\n  if(s&&s.mobilePanelExit===true){\n  var subpage=function(){\n    var c=document.querySelector(\"section[data-plugin-panel] button[class*=\\\"_moreBack\\\"],section[data-plugin-panel] [data-plugin-detail] button[class*=\\\"_crumb\\\"],section[data-plugin-panel] [data-plugin-item-detail] button[class*=\\\"_crumb\\\"],section[data-plugin-panel] [data-plugin-row-detail] button[class*=\\\"_crumb\\\"]\");\n    return c?(String(c.className)+'|'+(c.innerText||c.textContent||'').trim()):'';\n  };\n    if(subpage()===before)return true;\n  }\n  window.__dshLauncherHistoryBackSig=null;\n  return false;\n})()"
+
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -306,9 +330,10 @@ class WebViewActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    override fun onBackPressed() {
-        // dsh WebUI 是 SPA，浏览器级回退没有意义；但直接结束整个任务会让用户回桌面。
-        // 显式把现有启动器带到栈顶并刷新运行状态，既避免连按返回像卡住，也保留控制台/停止等入口。
+    /** 先让升级后的移动前端消费返回：可见浮层走 Escape，panel 由 WebView 消耗自身 history。 */
+    private fun returnToLauncher() {
+        // 直接结束整个任务会让用户回桌面；显式把启动器带到栈顶并刷新运行状态，
+        // 既避免连按返回像卡住，也保留控制台/停止等入口。
         runCatching {
             startActivity(Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -316,6 +341,89 @@ class WebViewActivity : AppCompatActivity() {
             })
         }
         finish()
+    }
+
+    /** 无可见浮层时离开网页：普通 WebView 历史优先，系统尚未识别 pushState 时由页面消费 mobilePanelExit。 */
+    private fun finishPageBack() {
+        if (webView.canGoBack()) {
+            backPending = false
+            webView.goBack()
+            return
+        }
+        val asked = runCatching {
+            webView.evaluateJavascript(webHistoryBackScript) { raw ->
+                if (isFinishing || isDestroyed) { backPending = false; return@evaluateJavascript }
+                if (raw == "1") {
+                    webView.postDelayed({ verifyPageHistoryBack(19) }, 100L)
+                } else {
+                    backPending = false
+                    leavePage()
+                }
+            }
+        }.isSuccess
+        if (!asked) { backPending = false; leavePage() }
+    }
+
+    /** 无可消费的页面历史时才离开 WebView 回启动器。 */
+    private fun leavePage() {
+        if (webView.canGoBack()) webView.goBack() else returnToLauncher()
+    }
+
+    /** 页面 history.back() 后复查：标记清除或子页控件签名变化即消费成功；超时才按原生能力兜底。 */
+    private fun verifyPageHistoryBack(checksLeft: Int) {
+        if (isFinishing || isDestroyed) { backPending = false; return }
+        val asked = runCatching {
+            webView.evaluateJavascript(webHistoryBackStateScript) { raw ->
+                if (isFinishing || isDestroyed) { backPending = false; return@evaluateJavascript }
+                if (raw == "true") {
+                    if (checksLeft > 0) {
+                        webView.postDelayed({ verifyPageHistoryBack(checksLeft - 1) }, 100L)
+                    } else {
+                        backPending = false
+                        leavePage()
+                    }
+                } else {
+                    backPending = false
+                }
+            }
+        }.isSuccess
+        if (!asked) { backPending = false; leavePage() }
+    }
+
+    /** Escape 派发后最多复查 4 次（约 650ms），只在本次目标浮层实际消失时消费返回。 */
+    private fun verifyOverlayClosed(checksLeft: Int) {
+        if (isFinishing || isDestroyed) { backPending = false; return }
+        val asked = runCatching {
+            webView.evaluateJavascript(webBackOverlayScript) { raw ->
+                if (isFinishing || isDestroyed) { backPending = false; return@evaluateJavascript }
+                if (raw == "false") {
+                    backPending = false
+                } else if (checksLeft > 0) {
+                    webView.postDelayed({ verifyOverlayClosed(checksLeft - 1) }, 150L)
+                } else {
+                    finishPageBack()
+                }
+            }
+        }.isSuccess
+        if (!asked) finishPageBack()
+    }
+
+    override fun onBackPressed() {
+        if (backPending) return
+        backPending = true
+        val asked = runCatching {
+            webView.evaluateJavascript(webBackScript) { raw ->
+                if (isFinishing || isDestroyed) { backPending = false; return@evaluateJavascript }
+                when (raw) {
+                    "1" -> webView.postDelayed({ verifyOverlayClosed(3) }, 200L)
+                    "0" -> finishPageBack()
+                    else -> finishPageBack()
+                }
+            }
+        }.isSuccess
+        if (!asked) {
+            finishPageBack()
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent?) {

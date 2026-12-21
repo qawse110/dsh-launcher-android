@@ -52,6 +52,21 @@ class TermuxEnvTest {
         assertFalse(exports.containsKey("LD_PRELOAD"))
     }
 
+    @Test fun `webProcessExports 仅当内置 Chromium 存在时注入 EGO_LINUX_CHROME`() {
+        val chromium = File(ctx.filesDir, "termux/usr/lib/chromium/chrome")
+        chromium.delete()
+        try {
+            assertFalse(TermuxEnv.webProcessExports(ctx, nodeDir).toMap().containsKey("EGO_LINUX_CHROME"))
+            chromium.parentFile!!.mkdirs()
+            chromium.writeText("fake executable")
+            val env = TermuxEnv.webProcessExports(ctx, nodeDir).toMap()
+            assertEquals(chromium.absolutePath, env["EGO_LINUX_CHROME"])
+            assertEquals(1, env.keys.count { it == "EGO_LINUX_CHROME" })
+        } finally {
+            chromium.delete()
+        }
+    }
+
     @Test fun `安装 termux-exec 后 LD_PRELOAD 注入子 shell 环境`() {
         val lib = File(ctx.filesDir, "termux/usr/lib").apply { mkdirs() }
         File(lib, "libtermux-exec-ld-preload.so").writeText("fake")

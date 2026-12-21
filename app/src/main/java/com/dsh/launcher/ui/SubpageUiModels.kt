@@ -17,8 +17,10 @@ object PluginDisplay {
         "@dsh-external/dsh-status-bridge" to "状态桥接",
         "dsh-android-links" to "Android 存储桥接",
         "@dsh-external/dsh-android-links" to "Android 存储桥接",
-        "dsh-mobile-nav" to "移动端导航",
-        "@dsh-external/dsh-mobile-nav" to "移动端导航",
+        "dsh-web-mobile" to "移动端适配",
+        // 旧标识保留用于升级过渡期的展示；退役装配由 install-dsh 清理。
+        "dsh-mobile-nav" to "移动端适配",
+        "@dsh-external/dsh-mobile-nav" to "移动端适配",
         "dsh-net-proxy" to "网络代理",
         "router-preset" to "路由预设",
     )
