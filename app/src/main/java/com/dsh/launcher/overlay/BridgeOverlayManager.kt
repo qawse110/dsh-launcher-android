@@ -55,7 +55,8 @@ class BridgeOverlayManager(
     } else {
         requestedWindowType
     }
-    private var windowManager: WindowManager? = null
+    /** 窗口 add/update/remove 统一经薄宿主，所有操作幂等且吞掉已脱离窗口异常。 */
+    private val windows = OverlayWindowHost(context)
     private var overlayView: LinearLayout? = null
     private var overlayText: TextView? = null
     private var overlayDot: View? = null
@@ -64,6 +65,8 @@ class BridgeOverlayManager(
     /** 偏好读取门面（P1-6 拆分）。 */
     private val bp = BridgePrefs(context)
     private val petSpeaker = PetSpeaker(context, bp)
+    /** 已应用的「重置位置」序号；设置页递增后下一次 update 把当前窗口搬回默认点。 */
+    private var appliedResetSeq = bp.positionResetGeneration()
     /** dp→px 密度（OverlayStyle.roundedDrawable 需要）。 */
     private val density: Float get() = context.resources.displayMetrics.density
 
@@ -173,8 +176,7 @@ class BridgeOverlayManager(
     private var fallBounces = 0
     /** 拖动采样：时间戳用 Long——Float 尾数 24 位，uptime 超 ~4.6h 后毫秒精度丢失，
      *  抛掷速度估算会失真。 */
-    private class MoveSample(val x: Float, val y: Float, val t: Long)
-    private val moveSamples = ArrayDeque<MoveSample>()
+    private val moveSamples = ArrayDeque<MotionSample>()
     private val fallTicker = object : Runnable {
         override fun run() = stepFall()
     }
@@ -185,14 +187,13 @@ class BridgeOverlayManager(
         override fun run() = stepWalk()
     }
 
-    private fun prefs() = context.getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
     /** 悬浮窗统一开关状态：
      *  - 「悬浮窗显示」关闭 → 无论普通还是无障碍通道一律隐藏；
      *  - 无障碍通道 5 秒内刷新过存活时间戳 → 普通悬浮窗让位，避免双窗口叠加。
      *    （旧布尔 a11y_overlay_active 在宿主被杀时回调不执行、陈旧残留且跨重启持久化，
      *     曾让普通通道永久让位 → 双通道全灭；时间戳化后自动过期自愈。） */
     private fun overlayEnabled(): Boolean {
-        if (!prefs().getBoolean("overlay_enabled", true)) return false
+        if (!bp.overlayEnabled()) return false
         // 无障碍通道自己不参与让位；普通通道在 a11y 活跃时让位
         if (windowType != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY &&
             KeepAliveAccessibilityService.shouldYieldToA11y(context)
@@ -256,12 +257,15 @@ class BridgeOverlayManager(
     private companion object {
         /** 屏幕状态记忆化窗口：远小于轮询间隔变化的时间尺度。 */
         const val SCREEN_VISIBLE_TTL_MS = 500L
+        /** 拖动期间轻微变淡，提示窗口正被移动且不遮挡下方内容。 */
+        const val DRAG_ALPHA = 0.86f
     }
 
     fun update(status: String, text: String, event: String? = null) {
         lastStatus = status
         lastText = text
         lastEvent = event
+        applyPendingPositionReset()
         if (!overlayEnabled()) {
             remove()
             return
@@ -293,9 +297,7 @@ class BridgeOverlayManager(
         }
     }
 
-    fun resetDismissed() {
-        prefs().edit().putBoolean("overlay_dismissed", false).apply()
-    }
+    fun resetDismissed() = bp.resetDismissed()
 
     /** 悬浮窗是否已挂载（供诊断心跳使用）。 */
     fun hasOverlay(): Boolean = overlayView?.isAttachedToWindow == true
@@ -303,7 +305,7 @@ class BridgeOverlayManager(
     // ---------------- 状态条模式 ----------------
 
     private fun show(status: String, text: String, event: String?) {
-        if (prefs().getBoolean("overlay_dismissed", false)) return
+        if (bp.dismissed()) return
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
                 updateText(status, text, event)
@@ -311,7 +313,6 @@ class BridgeOverlayManager(
             }
             resetViews()
         }
-        windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         builtStyle = "pill" // 位置键按本窗口的实际样式选取（S1）
         overlayDot = View(context).apply {
             background = OverlayStyle.circleDrawable(OverlayStyle.statusColor(status))
@@ -347,16 +348,13 @@ class BridgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = prefs().getInt("overlay_x", dp(10))
+            x = bp.pillX(dp(10))
             // 默认放低一些，避免覆盖应用标题区（y=80 会遮住主界面标题）
-            y = prefs().getInt("overlay_y", dp(150))
+            y = bp.pillY(dp(150))
         }
-        try {
-            overlayView?.let { windowManager?.addView(it, overlayParams) }
-            updateText(status, text, event)
-        } catch (e: Exception) {
-            resetViews()
-        }
+        val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
+        if (!added) { resetViews(); return }
+        updateText(status, text, event)
     }
 
     private fun updateText(status: String, text: String, event: String?) {
@@ -385,7 +383,7 @@ class BridgeOverlayManager(
     // ---------------- 桌宠模式 ----------------
 
     private fun showPet(status: String, text: String, event: String?) {
-        if (prefs().getBoolean("overlay_dismissed", false)) return
+        if (bp.dismissed()) return
         val wantedId = bp.petId()
         val wantedHeight = bp.petHeightDp()
         if (overlayView != null) {
@@ -422,7 +420,6 @@ class BridgeOverlayManager(
             petLoadedId = if (petSized.valid) pet.id else null
         }
         val atlas = petSized.atlas ?: return
-        windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         builtStyle = "pet" // 位置键按本窗口的实际样式选取（S1）
 
         val petH = dp(wantedHeight)
@@ -460,15 +457,12 @@ class BridgeOverlayManager(
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             val dm = context.resources.displayMetrics
-            x = prefs().getInt("pet_x", dm.widthPixels - dp(150))
-            y = prefs().getInt("pet_y", dm.heightPixels - dp(420))
+            x = bp.petX(dm.widthPixels - dp(150))
+            y = bp.petY(dm.heightPixels - dp(420))
         }
-        try {
-            overlayView?.let { windowManager?.addView(it, overlayParams) }
-            updatePet(status, text, event)
-        } catch (e: Exception) {
-            resetViews()
-        }
+        val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
+        if (!added) { resetViews(); return }
+        updatePet(status, text, event)
     }
 
     private fun updatePet(status: String, text: String, event: String?) {
@@ -564,18 +558,13 @@ class BridgeOverlayManager(
         handler.postDelayed(r, holdMs)
     }
 
-    private fun buildPetBubbleText(status: String, text: String, event: String?, name: String): String {
-        val namePart = if (bp.showPetName()) name else ""
-        val label = if (bp.showStatus()) statusLabel(status, event) else ""
-        val snippet = if (bp.showLastText() && text.isNotBlank()) text.take(40) else ""
-        return listOf(namePart, label, snippet).filter { it.isNotBlank() }.joinToString(" · ")
-    }
+    private fun buildPetBubbleText(status: String, text: String, event: String?, name: String): String =
+        OverlayText.petBubble(status, text, event, name, bp.showPetName(), bp.showStatus(), bp.showLastText())
 
     /** 气泡独立悬浮窗：显示在宠物窗上方/下方（视空间而定），可点击，贴边时朝屏幕内侧对齐。 */
     private fun showBubbleWindow() {
         if (petBubbleAdded) return
         val b = petBubble ?: return
-        val wm = windowManager ?: return
         petBubbleParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -587,15 +576,14 @@ class BridgeOverlayManager(
             x = 0
             y = 0
         }
-        try {
-            b.visibility = View.VISIBLE
-            wm.addView(b, petBubbleParams)
-            petBubbleAdded = true
-            b.post { syncBubbleWindow() } // 等首次测量完成后再定位
-        } catch (_: Exception) {
+        b.visibility = View.VISIBLE
+        if (!windows.add(b, petBubbleParams ?: return)) {
             petBubbleAdded = false
             petBubbleParams = null
+            return
         }
+        petBubbleAdded = true
+        b.post { syncBubbleWindow() } // 等首次测量完成后再定位
     }
 
     /**
@@ -614,9 +602,8 @@ class BridgeOverlayManager(
     private fun hideBubbleWindow() {
         if (!petBubbleAdded) return
         petBubbleAdded = false
-        petBubble?.let { b ->
-            try { windowManager?.removeView(b) } catch (_: Exception) {}
-        }
+        petBubble?.let { b -> windows.remove(b) }
+        petBubbleAdded = false
         petBubbleParams = null
     }
 
@@ -629,31 +616,24 @@ class BridgeOverlayManager(
         val p = overlayParams ?: return
         val v = overlayView ?: return
         val pp = petBubbleParams ?: return
-        val dm = context.resources.displayMetrics
         val petW = v.width
         val petH = v.height
         if (petW == 0 || petH == 0) return
         val bw = b.width
         val bh = b.height
         if (bw == 0 || bh == 0) return
-        val gap = dp(4)
-        val margin = dp(8)
-        val towardRight = p.x + petW / 2 >= dm.widthPixels / 2
-        val x = if (towardRight) p.x + petW - bw else p.x
-        val spaceAbove = p.y - gap
-        val spaceBelow = dm.heightPixels - (p.y + petH) - gap
-        val y = when {
-            bh <= spaceAbove -> p.y - bh - gap       // 上方放得下：首选上方
-            bh <= spaceBelow -> p.y + petH + gap     // 上方放不下、下方放得下：翻到下方
-            spaceAbove >= spaceBelow -> margin       // 两端都放不下：贴顶端夹紧
-            else -> dm.heightPixels - bh - margin    // 下方更宽裕：贴底端夹紧
-        }
-        val nx = x.coerceIn(0, (dm.widthPixels - bw).coerceAtLeast(0))
-        val ny = y.coerceIn(margin, (dm.heightPixels - bh - margin).coerceAtLeast(margin))
-        if (pp.x != nx || pp.y != ny) {
-            pp.x = nx
-            pp.y = ny
-            try { windowManager?.updateViewLayout(b, pp) } catch (_: Exception) {}
+        val placement = OverlayGeometry.placeBubble(
+            anchor = OverlayPoint(p.x, p.y),
+            pet = OverlaySize(petW, petH),
+            bubble = OverlaySize(bw, bh),
+            screen = screenSize(),
+            gap = dp(4),
+            margin = dp(8),
+        )
+        if (pp.x != placement.x || pp.y != placement.y) {
+            pp.x = placement.x
+            pp.y = placement.y
+            windows.update(b, pp)
         }
     }
 
@@ -822,8 +802,13 @@ class BridgeOverlayManager(
         petView?.play(PetOverlayView.ROW_WAVING)
     }
 
-    /** 释放 TTS 资源（服务销毁时调用；委托 PetSpeaker）。 */
+    /**
+     * 服务销毁时调用：先同步、幂等地拆除全部窗口和本管理器投递的定时任务，再释放 TTS。
+     * 旧实现只释放语音，窗口拆除依赖调用方另发一个异步 remove；引用先置空时该消息会空跑。
+     */
     fun release() {
+        remove()
+        handler.removeCallbacksAndMessages(null)
         petSpeaker.release()
     }
 
@@ -855,12 +840,9 @@ class BridgeOverlayManager(
         petSpeaker.resetTransientState()
         pendingRow = -1
         pendingRowCount = 0
+        overlayView?.alpha = 1f
         builtStyle = null // 窗口已拆：后续保存位置须等新窗口重建后重新确定样式（S1）
-        try {
-            overlayView?.let { windowManager?.removeView(it) }
-        } catch (e: Exception) {
-            // already removed
-        }
+        overlayView?.let { windows.remove(it) }
         overlayView = null
         overlayText = null
         overlayDot = null
@@ -874,7 +856,7 @@ class BridgeOverlayManager(
     /** 长按切换状态条/桌宠模式，下次状态轮询（≤1s）生效。 */
     private fun toggleStyle() {
         val next = if (bp.overlayStyle() == "pet") "pill" else "pet"
-        prefs().edit().putString("overlay_style", next).apply()
+        bp.setOverlayStyle(next)
         remove()
     }
 
@@ -886,8 +868,7 @@ class BridgeOverlayManager(
 
     /** 拖动开始时在屏幕底部显示垃圾桶（不可触摸，不拦截拖动事件）。 */
     private fun showTrash() {
-        if (trashShown) return
-        val wm = windowManager ?: return
+        if (trashShown || !windows.available) return
         val ctx = context
         val size = dp(58)
         val tv = TextView(ctx).apply {
@@ -910,12 +891,10 @@ class BridgeOverlayManager(
             x = dm.widthPixels / 2 - size / 2
             y = dm.heightPixels - size - dp(64)
         }
-        try {
-            wm.addView(tv, trashParams)
+        if (windows.add(tv, trashParams ?: return)) {
             trashView = tv
-            // 防重入标志此前从未置 true：若他处复用 showTrash 会重复 addView 叠出多个垃圾桶窗
             trashShown = true
-        } catch (_: Exception) {
+        } else {
             trashView = null
             trashParams = null
         }
@@ -925,9 +904,7 @@ class BridgeOverlayManager(
         trashShown = false
         trashHovering = false
         trashHoverSince = 0L
-        trashView?.let { v ->
-            try { windowManager?.removeView(v) } catch (_: Exception) {}
-        }
+        trashView?.let { v -> windows.remove(v) }
         trashView = null
         trashParams = null
     }
@@ -941,6 +918,7 @@ class BridgeOverlayManager(
             trashHovering = true
             trashHoverSince = SystemClock.uptimeMillis()
             highlightTrash(true)
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
         } else if (!hit && trashHovering) {
             trashHovering = false
             highlightTrash(false)
@@ -970,7 +948,7 @@ class BridgeOverlayManager(
 
     private val overlayTouchListener = View.OnTouchListener { _, event ->
         val p = overlayParams ?: return@OnTouchListener false
-        val manager = windowManager ?: return@OnTouchListener false
+        if (!windows.available) return@OnTouchListener false
         val view = overlayView ?: return@OnTouchListener false
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
@@ -991,19 +969,30 @@ class BridgeOverlayManager(
                 val dy = event.rawY - dragStartTouchY
                 if (!dragMoved && (Math.abs(dx) > dragSlop || Math.abs(dy) > dragSlop)) {
                     dragMoved = true
+                    view.alpha = DRAG_ALPHA
                     showTrash() // 开始拖动：屏幕底部出现垃圾桶
                 }
                 if (dragMoved) {
-                    p.x = dragStartX + dx.toInt()
-                    p.y = dragStartY + dy.toInt()
-                    moveSamples.addLast(MoveSample(p.x.toFloat(), p.y.toFloat(), SystemClock.uptimeMillis()))
+                    val rawX = dragStartX + dx.toInt()
+                    val rawY = dragStartY + dy.toInt()
+                    // 新：拖动全过程夹紧，不再允许窗口被拖出屏幕/恢复后找不到。
+                    val bounded = if (view.width > 0 && view.height > 0) {
+                        OverlayGeometry.clampToScreen(
+                            OverlayPoint(rawX, rawY),
+                            OverlaySize(view.width, view.height),
+                            screenSize(),
+                        )
+                    } else OverlayPoint(rawX, rawY)
+                    p.x = bounded.x
+                    p.y = bounded.y
+                    moveSamples.addLast(MotionSample(p.x.toFloat(), p.y.toFloat(), SystemClock.uptimeMillis()))
                     val nowMs = SystemClock.uptimeMillis()
                     while (moveSamples.size > 10 || (moveSamples.isNotEmpty() &&
                             nowMs - moveSamples.first().t > 250L)
                     ) {
                         moveSamples.removeFirst()
                     }
-                    try { manager.updateViewLayout(view, p) } catch (e: Exception) {}
+                    windows.update(view, p)
                     updateTrashHover(p, view) // 悬停垃圾桶计时（防误关）
                     syncBubbleWindow()
                 }
@@ -1012,81 +1001,138 @@ class BridgeOverlayManager(
             MotionEvent.ACTION_UP -> {
                 stopFall()
                 // 需在垃圾桶上悬停 ≥350ms 才算确认关闭（快速甩过/路过不触发）
-                val dropped = trashHovering &&
-                    SystemClock.uptimeMillis() - trashHoverSince >= 350L
+                val dropped = dragHoveringLongEnough()
                 hideTrash()
+                view.alpha = 1f
                 if (!dragMoved) {
                     if (SystemClock.uptimeMillis() - downAt >= longPressToggleMs) {
                         toggleStyle()
                     } else if (downOnPet) {
                         showTapFeedback()
-                    } else if (bp.overlayStyle() != "pet") {
+                    } else if ((builtStyle ?: bp.overlayStyle()) != "pet") {
                         openWeb() // 状态条整条可点击打开 Web
                     }
                     // 桌宠模式空白区域：不响应（不打开 Web）
+                } else if (dropped) {
+                    // 拖进垃圾桶：关闭悬浮窗（下次启动/重置可重新显示）
+                    bp.setDismissed(true)
+                    remove()
                 } else {
-                    if (dropped) {
-                        // 拖进垃圾桶：关闭悬浮窗
-                        prefs().edit().putBoolean("overlay_dismissed", true).apply()
-                        remove()
-                    } else {
-                        savePosition(p)
-                        if (bp.overlayStyle() == "pet" && petFall()) {
-                            if (estimateThrowSpeed() < placeSpeedThreshold()) {
-                                // 轻放 = 放置停靠位（家）：不坠落，原地待命
-                                setHome(p.x, p.y)
-                                petView?.play(PetOverlayView.ROW_IDLE)
-                                postTransient("我在这里歇会儿～", 2, 0.6f, 3000L)
-                            } else {
-                                // 用力抛出：抛物坠落，落地后自己走回停靠位
-                                startFallFromDrag(p)
-                            }
-                        }
-                    }
+                    finishDrag(p, view, estimateThrowSpeed())
                 }
                 true
             }
             MotionEvent.ACTION_CANCEL -> {
+                // 系统打断触摸：撤销本次位移回到按下前，清掉垃圾桶与半透明反馈。
                 hideTrash()
+                view.alpha = 1f
+                if (dragMoved) {
+                    p.x = dragStartX
+                    p.y = dragStartY
+                    windows.update(view, p)
+                    syncBubbleWindow()
+                }
+                dragMoved = false
+                moveSamples.clear()
                 true
             }
             else -> false
         }
     }
 
+    private fun dragHoveringLongEnough(): Boolean =
+        trashHovering && SystemClock.uptimeMillis() - trashHoverSince >= 350L
+
+    /**
+     * 松手落位策略（从触摸回调里拆出，便于和纯几何测试对应）：
+     * 1. 桌宠开启抛落且手势够快 → 沿用抛物线物理；
+     * 2. 其余轻放且开启贴边 → 状态条直接靠边，桌宠记录吸附后的停靠点并走过去；
+     * 3. 关闭贴边 → 保持原行为：状态条停在原地；桌宠轻放记为家，关闭抛落则只保存位置。
+     */
+    private fun finishDrag(p: WindowManager.LayoutParams, view: View, throwSpeed: Float) {
+        val pet = (builtStyle ?: bp.overlayStyle()) == "pet"
+        val screen = screenSize()
+        val windowSize = if (view.width > 0 && view.height > 0) OverlaySize(view.width, view.height) else null
+        if (pet && bp.petFall() && throwSpeed >= placeSpeedThreshold()) {
+            savePosition(p)
+            startFallFromDrag(p)
+            return
+        }
+        val snapActive = bp.edgeSnapEnabled() && windowSize != null
+        if (pet) {
+            if (snapActive) {
+                val target = OverlayGeometry.snapToEdge(OverlayPoint(p.x, p.y), windowSize!!, screen, dp(4))
+                bp.setPetHome(target.x, target.y)
+                // 立即持久化最终停靠点；视觉上仍从松手位置走过去，进程中途被杀也不会留下半路坐标。
+                bp.savePetPosition(target.x, target.y)
+                petView?.play(PetOverlayView.ROW_IDLE)
+                postTransient("我在这里歇会儿～", 2, 0.6f, 3000L)
+                walkHome(p)
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            } else {
+                savePosition(p)
+                if (bp.petFall()) {
+                    bp.setPetHome(p.x, p.y)
+                    petView?.play(PetOverlayView.ROW_IDLE)
+                    postTransient("我在这里歇会儿～", 2, 0.6f, 3000L)
+                }
+            }
+        } else if (snapActive) {
+            val target = OverlayGeometry.snapToEdge(OverlayPoint(p.x, p.y), windowSize!!, screen, dp(4))
+            p.x = target.x
+            p.y = target.y
+            windows.update(view, p)
+            syncBubbleWindow()
+            bp.savePillPosition(p.x, p.y)
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        } else {
+            savePosition(p)
+        }
+    }
+
+    private fun screenSize(): OverlaySize {
+        val dm = context.resources.displayMetrics
+        return OverlaySize(dm.widthPixels, dm.heightPixels)
+    }
+
+    /** 设置页重置位置后递增序号；下一轮状态更新把当前存活窗口搬回默认点（不改样式/开关）。 */
+    private fun applyPendingPositionReset() {
+        val seq = bp.positionResetGeneration()
+        if (seq == appliedResetSeq) return
+        appliedResetSeq = seq
+        stopFall()
+        stopWalk()
+        val p = overlayParams ?: return
+        val view = overlayView ?: return
+        val style = builtStyle ?: bp.overlayStyle()
+        val screen = screenSize()
+        val raw = OverlayGeometry.defaultPosition(style, screen, density)
+        val target = if (view.width > 0 && view.height > 0) {
+            OverlayGeometry.clampToScreen(raw, OverlaySize(view.width, view.height), screen)
+        } else raw
+        p.x = target.x
+        p.y = target.y
+        windows.update(view, p)
+        if (style == "pet") petView?.play(PetOverlayView.ROW_IDLE)
+        syncBubbleWindow()
+    }
+
     private fun savePosition(p: WindowManager.LayoutParams) {
         // 用窗口构建时的样式，而非实时偏好（S1）：见 [builtStyle] 注释
-        val isPet = (builtStyle ?: bp.overlayStyle()) == "pet"
-        prefs().edit()
-            .putInt(if (isPet) "pet_x" else "overlay_x", p.x)
-            .putInt(if (isPet) "pet_y" else "overlay_y", p.y)
-            .apply()
+        if ((builtStyle ?: bp.overlayStyle()) == "pet") bp.savePetPosition(p.x, p.y)
+        else bp.savePillPosition(p.x, p.y)
     }
 
     // ---------------- 拖拽抛落物理（参考 codex-pet-live） ----------------
 
-    private fun petFall(): Boolean = prefs().getBoolean("pet_fall", true)
-
     /** 松开即视为轻放（放置停靠位）的速度阈值（px/s）；低于它不触发坠落。 */
     private fun placeSpeedThreshold(): Float = 320f
 
-    /** 根据最近拖动采样估算松手瞬时速率（px/s）。 */
-    private fun estimateThrowSpeed(): Float {
-        // 至少 3 个采样才有意义：点击/轻抖只有 1~2 个 MOVE，不会算出"抛出"速度
-        if (moveSamples.size < 3) return 0f
-        val a = moveSamples.first()
-        val b = moveSamples.last()
-        val dt = (b.t - a.t) / 1000f
-        if (dt <= 0.03f || dt >= 0.35f) return 0f
-        val vx = (b.x - a.x) / dt
-        val vy = (b.y - a.y) / dt
-        return Math.sqrt((vx * vx + vy * vy).toDouble()).toFloat()
-    }
+    /** 根据最近拖动采样估算松手瞬时速率（px/s），纯几何规则见 OverlayGeometry。 */
+    private fun estimateThrowSpeed(): Float = OverlayGeometry.estimateThrowVelocity(moveSamples.toList())
 
-    /** 把当前位置记为桌宠的停靠位（家）：轻放时即"放置在此"。 */
-    private fun setHome(x: Int, y: Int) {
-        prefs().edit().putInt("pet_home_x", x).putInt("pet_home_y", y).apply()
-    }
+    /** 把当前位置记为桌宠的停靠位（家）。 */
+    private fun setHome(x: Int, y: Int) = bp.setPetHome(x, y)
 
     private fun stopFall() {
         falling = false
@@ -1095,20 +1141,10 @@ class BridgeOverlayManager(
 
     /** 松手瞬间根据最近拖动采样估算抛出速度，开始抛物线坠落。 */
     private fun startFallFromDrag(p: WindowManager.LayoutParams) {
-        var vx = 0f
-        var vy = 0f
-        if (moveSamples.size >= 3) {
-            val a = moveSamples.first()
-            val b = moveSamples.last()
-            val dt = (b.t - a.t) / 1000f
-            if (dt > 0.03f && dt < 0.35f) {
-                vx = (b.x - a.x) / dt
-                vy = (b.y - a.y) / dt
-            }
-        }
+        val vector = OverlayGeometry.throwVector(moveSamples.toList(), 3200f)
         falling = true
-        fallVx = vx.coerceIn(-3200f, 3200f)
-        fallVy = vy.coerceIn(-3200f, 3200f)
+        fallVx = vector?.first ?: 0f
+        fallVy = vector?.second ?: 0f
         fallBounces = 0
         handler.removeCallbacks(fallTicker)
         handler.postDelayed(fallTicker, 16L)
@@ -1118,7 +1154,6 @@ class BridgeOverlayManager(
     private fun stepFall() {
         if (!falling) return
         val p = overlayParams ?: return
-        val manager = windowManager ?: return
         val view = overlayView ?: return
         // WRAP_CONTENT 窗口首帧测量前 width/height 为 0 → floor 会算到屏幕底之外，等下一帧
         val vw = view.width
@@ -1160,22 +1195,39 @@ class BridgeOverlayManager(
         }
         p.x = nx.toInt()
         p.y = ny.toInt()
-        try { manager.updateViewLayout(view, p) } catch (e: Exception) {}
+        windows.update(view, p)
         syncBubbleWindow()
         if (falling) handler.postDelayed(fallTicker, 16L)
     }
 
     /** 落地后自动走回停靠位（家）：未设置过家时默认停在屏幕最底部（贴地），左右取较近侧边。 */
+    /**
+     * 落地/贴边后走向停靠位：优先保存的 pet_home；没有时取离当前位置更近的侧边并贴地。
+     * 开启贴边后将旧配置里可能位于屏幕中央的家也规范到最近侧边；关闭时只做屏幕内夹紧。
+     */
     private fun walkHome(p: WindowManager.LayoutParams) {
         val view = overlayView ?: return
         if (view.width == 0 || view.height == 0) return // 测量未完成：位置未知，不导航
-        val dm = context.resources.displayMetrics
-        val homeX = prefs().getInt("pet_home_x", -1)
-        val homeY = prefs().getInt("pet_home_y", -1)
-        val right = dm.widthPixels - view.width
-        walkTargetX = if (homeX >= 0) homeX else if (p.x + view.width / 2 < dm.widthPixels / 2) 0 else right
-        walkTargetY = if (homeY >= 0) homeY else (dm.heightPixels - view.height).coerceAtLeast(0)
+        val screen = screenSize()
+        val petSize = OverlaySize(view.width, view.height)
+        val storedX = bp.petHomeX()
+        val storedY = bp.petHomeY()
+        val raw = if (storedX >= 0 && storedY >= 0) {
+            OverlayPoint(storedX, storedY)
+        } else if (p.x + view.width / 2 < screen.width / 2) {
+            OverlayPoint(0, screen.height - view.height)
+        } else {
+            OverlayPoint(screen.width - view.width, screen.height - view.height)
+        }
+        val target = if (bp.edgeSnapEnabled()) {
+            OverlayGeometry.snapToEdge(raw, petSize, screen, dp(4))
+        } else {
+            OverlayGeometry.clampToScreen(raw, petSize, screen)
+        }
+        walkTargetX = target.x
+        walkTargetY = target.y
         if (walkTargetX == p.x && walkTargetY == p.y) {
+            stopWalk()
             savePosition(p)
             return
         }
@@ -1190,7 +1242,6 @@ class BridgeOverlayManager(
     private fun stepWalk() {
         if (!walking) return
         val p = overlayParams ?: return
-        val manager = windowManager ?: return
         val view = overlayView ?: return
         val dx = walkTargetX - p.x
         val dy = walkTargetY - p.y
@@ -1215,9 +1266,15 @@ class BridgeOverlayManager(
         else (p.y + Math.signum(dy.toFloat()) * Math.max(2f, Math.min(Math.abs(dy) * 0.08f, 4f))).toFloat()
         p.x = nx.toInt()
         p.y = ny.toInt()
-        try { manager.updateViewLayout(view, p) } catch (e: Exception) {}
+        windows.update(view, p)
         syncBubbleWindow()
         if (Math.abs(walkTargetX - p.x) <= 4 && Math.abs(walkTargetY - p.y) <= 2) {
+            // 真机发现旧容差会在距目标 1~4px 时提前停住并覆盖已保存的精确停靠点；
+            // 结束前对齐到整数目标，保证持久化坐标与吸附/家坐标一致。
+            p.x = walkTargetX
+            p.y = walkTargetY
+            windows.update(view, p)
+            syncBubbleWindow()
             walking = false
             handler.removeCallbacks(walkTicker)
             pendingRow = -1

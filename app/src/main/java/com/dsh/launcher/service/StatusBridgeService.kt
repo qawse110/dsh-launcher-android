@@ -41,6 +41,7 @@ class StatusBridgeService : Service() {
     private var thread: Thread? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var overlayManager: BridgeOverlayManager? = null
+    private val bridgePrefs by lazy { BridgePrefs(this) }
     @Volatile private var lastStatus: String? = null
     private var lastFinishedAt = 0L
 
@@ -80,7 +81,7 @@ class StatusBridgeService : Service() {
         running.set(false)
         syncWakeLock(false)
         thread?.interrupt()
-        mainHandler.post { overlayManager?.remove() }
+        // release 同步拆除主窗/气泡/垃圾桶并取消全部回调，再释放 TTS；重复调用幂等。
         overlayManager?.release()
         overlayManager = null
         StatusBridgeAlerts.release() // 释放提示音句柄（M6）
@@ -108,7 +109,7 @@ class StatusBridgeService : Service() {
             // 任务后台运行时持 PARTIAL 锁（空闲灭屏在保活窗内也持，见 PowerGovernor）
             PowerGovernor.refreshScreenState(this)
             PowerGovernor.setIdleKeepAliveMinutes(
-                prefs().getInt("idle_keepalive_min", PowerGovernor.DEFAULT_IDLE_KEEPALIVE_MIN)
+                bridgePrefs.idleKeepAliveMinutes(PowerGovernor.DEFAULT_IDLE_KEEPALIVE_MIN)
             )
             PowerGovernor.setTaskStatus(lastStatus)
             syncWakeLock(PowerGovernor.wantWakeLock())
@@ -159,8 +160,6 @@ class StatusBridgeService : Service() {
 
     // ---------------- 配置读取 ----------------
 
-    private fun prefs() = getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-
     /**
      * 本通道是否应当显示悬浮窗。
      *
@@ -171,7 +170,7 @@ class StatusBridgeService : Service() {
      * 与 Manager 内的让位判断直接矛盾。实际被 [BridgeOverlayManager.update] 的
      * 二次检查兜住才没出现双窗口，属于潜伏的方向性错误，此处一并纠正。
      */
-    private fun overlayEnabled() = prefs().getBoolean("overlay_enabled", true) &&
+    private fun overlayEnabled() = bridgePrefs.overlayEnabled() &&
         !KeepAliveAccessibilityService.shouldYieldToA11y(this)
 
     /**
@@ -328,8 +327,7 @@ class StatusBridgeService : Service() {
 
         /** 清除“点 × 已关闭”状态，下次轮询会重新显示悬浮窗。 */
         fun resetDismissed(context: Context) {
-            context.getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-                .edit().putBoolean("overlay_dismissed", false).apply()
+            BridgePrefs(context).resetDismissed()
         }
 
         /** 自续式看门狗闹钟（30s 一次）：BridgeWatchdogReceiver 每次触发后重新排下一发。 */

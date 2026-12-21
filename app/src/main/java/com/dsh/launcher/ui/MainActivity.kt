@@ -137,9 +137,7 @@ class MainActivity : AppCompatActivity() {
         requestStoragePermissions()
         // 悬浮窗自动恢复：app 关闭后再打开，只要「悬浮窗显示」开关还开着就自动拉起
         // 状态桥接服务（服务已运行时幂等；无障碍通道由系统自动连接，无需此处处理）
-        if (getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-                .getBoolean("overlay_enabled", true)
-        ) {
+        if (BridgePrefs(this).overlayEnabled()) {
             runCatching { StatusBridgeService.start(this) }
         }
         // 冷启动自动路由：首次=安装+启动；已装=启动；已在跑=直接进 WebUI。
@@ -286,6 +284,15 @@ class MainActivity : AppCompatActivity() {
             toast("启动流程进行中，请稍候…")
             return
         }
+        // 闸门可能由另一入口/尚未结束的后台流程持有。先判断再改 UI，
+        // 不把“未被受理”误显示为本次启动失败；让轮询在真正结束后刷新状态。
+        if (DshFlow.isBusy()) {
+            toast("已有启动流程正在进行中，请稍候…")
+            handler.removeCallbacks(pollRunnable)
+            handler.post(pollRunnable)
+            return
+        }
+        val previousPhase = phase
         flowing = true
         lastMode = mode
         flowStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -316,17 +323,21 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(pollRunnable)
         handler.post(pollRunnable)
 
-        DshFlow.launch(
+        // launch() 同步返回是否受理。关闭回调先检查 accepted，避免被并发拒绝时
+        // 同步回调把 UI 写成“本次失败”；受理后由 worker 的 onDone 正常收尾。
+        var accepted = false
+        val requested = DshFlow.launch(
             this, mode,
-            onLog = { line -> runOnUiThread { appendMiniLog(line) } },
+            onLog = { line -> runOnUiThread { if (accepted) appendMiniLog(line) } },
             onState = { s ->
                 runOnUiThread {
-                    if (!flowing) return@runOnUiThread
+                    if (!accepted || !flowing) return@runOnUiThread
                     phaseSub.text = s
                 }
             },
             onDone = { ok ->
                 runOnUiThread {
+                    if (!accepted) return@runOnUiThread
                     flowing = false
                     primaryBtn.isEnabled = true
                     primaryBtn.alpha = 1f
@@ -351,6 +362,19 @@ class MainActivity : AppCompatActivity() {
             },
             forceFullInstall = forceFullInstall
         )
+        accepted = requested
+        if (!requested) {
+            // 极端竞态下在检查与 launch 之间被别的入口抢先：恢复原界面并等待下一次轮询。
+            flowing = false
+            logSb.setLength(0)
+            miniLog.text = ""
+            miniLog.visibility = View.GONE
+            logPanel.visibility = View.GONE
+            applyPhase(if (previousPhase == Phase.FLOWING) Phase.STOPPED else previousPhase, silent = true)
+            handler.removeCallbacks(pollRunnable)
+            handler.post(pollRunnable)
+            toast("已有启动流程正在进行中，请稍候…")
+        }
     }
 
     private fun openWeb() {

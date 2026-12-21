@@ -44,6 +44,41 @@ object Supervisor {
     @Synchronized
     fun reviveWebIfDue(ctx: Context): Boolean {
         if (!desiredRunning(ctx)) return false
+        // 主流程启动/安装中一律让位：dsh 先加载插件树、最后才监听 3080，
+        // 期间 HTTP 尚不可达是正常启动阶段，不是故障。watchdog 若此刻抢跑会
+        // 再拉一个 node，后到者 EADDRINUSE 退出并覆盖 web.log 的入口 token。
+        if (DshFlow.isBusy()) {
+            AppLog.i(TAG, "revive: 安装/启动流程进行中，跳过本次拉起（防端口双绑）")
+            return false
+        }
+        // 端口已有监听（含本应用正在冷启动、HTTP 尚未就绪的进程）也不得再拉；
+        // 残留进程交给 DshFlow 启动路径清场。此守卫先于冷却时间戳写入。
+        if (DshFlow.isPortListening(DshFlow.WEB_PORT)) {
+            AppLog.i(TAG, "revive: 端口 ${DshFlow.WEB_PORT} 已有监听，跳过本次拉起")
+            return false
+        }
+        return reviveLocked(ctx)
+    }
+
+    /**
+     * 可注入守卫状态的内部入口，供 JVM 回归测试验证“不消耗冷却、不增加失败计数”。
+     * 生产只有上面的单参入口，两个状态都在 @Synchronized 内实时读取。
+     */
+    @Synchronized
+    internal fun reviveWebIfDue(ctx: Context, flowBusy: Boolean, portListening: Boolean): Boolean {
+        if (!desiredRunning(ctx)) return false
+        if (flowBusy) {
+            AppLog.i(TAG, "revive: 启动流程 busy，跳过本次拉起")
+            return false
+        }
+        if (portListening) {
+            AppLog.i(TAG, "revive: 端口已有监听，跳过本次拉起")
+            return false
+        }
+        return reviveLocked(ctx)
+    }
+
+    private fun reviveLocked(ctx: Context): Boolean {
         val now = System.currentTimeMillis()
         val last = prefs(ctx).getLong(KEY_LAST_REVIVE, 0L)
         val cooldown = currentCooldown(ctx)

@@ -35,8 +35,6 @@ fun buildOverlayText(
     fullMode: Boolean
 ): String {
     val statusText = if (showStatus) statusLabel(status, event) else ""
-    val snippet = if (showLastText && text.isNotBlank()) {
-        if (fullMode) text.take(160) else text.take(24)
-    } else ""
+    val snippet = if (showLastText) OverlayText.snippet(text, fullMode) else ""
     return listOf(statusText, snippet).filter { it.isNotBlank() }.joinToString(" · ")
 }

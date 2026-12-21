@@ -36,10 +36,15 @@ object DshFlow {
 
     enum class Mode { INSTALL_AND_START, INSTALL_ONLY, START_ONLY }
 
-    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 单 owner 闸门：线程异常终止可自愈，过期 owner 不会误清下一轮占用。 */
+    internal val launchGate = FlowGate()
 
     /** 是否有启动/安装流程正在执行（崩溃循环回滚判定用它避免抢跑）。 */
-    fun isBusy(): Boolean = busy.get()
+    fun isBusy(): Boolean = launchGate.isBusy()
+
+    private const val INSTALL_TIMEOUT_SEC = 18L * 60
+    private const val STUB_TIMEOUT_SEC = 5L * 60
+    private const val LAUNCHER_TIMEOUT_SEC = 30L
 
     const val WEB_PORT = 3080
 
@@ -103,27 +108,42 @@ object DshFlow {
         onState: ((String) -> Unit)? = null,
         onDone: ((Boolean) -> Unit)? = null,
         forceFullInstall: Boolean = false
-    ) {
+    ): Boolean {
         val ctx = context.applicationContext
-        if (!busy.compareAndSet(false, true)) {
+        if (!launchGate.tryAcquire()) {
             onLog(">> 已有启动流程在执行中，忽略本次触发")
             onDone?.invoke(false)
-            return
+            return false
         }
-        thread {
-            var ok = false
-            try {
-                ok = runFlow(ctx, mode, forceFullInstall, onLog, onState)
-            } catch (t: Throwable) {
-                AppLog.e("DshFlow", "flow failed: " + (t.message ?: t.toString()))
-                onLog("FAIL: ${t.message}")
-                onState?.invoke(if (mode == Mode.INSTALL_ONLY) "出错" else "启动失败")
-            } finally {
-                // 流程结束一次性导出流程日志到共享目录（替代旧的逐行 /sdcard 双写）
-                FileLog.exportToShared(ctx, FLOW_LOG)
-                busy.set(false)
-                onDone?.invoke(ok)
-            }
+        var worker: Thread? = null
+        try {
+            worker = Thread({
+                var ok = false
+                try {
+                    ok = runFlow(ctx, mode, forceFullInstall, onLog, onState)
+                } catch (t: Throwable) {
+                    AppLog.e("DshFlow", "flow failed: " + (t.message ?: t.toString()))
+                    onLog("FAIL: ${t.message}")
+                    onState?.invoke(if (mode == Mode.INSTALL_ONLY) "出错" else "启动失败")
+                } finally {
+                    // 流程结束一次性导出流程日志到共享目录（替代旧的逐行 /sdcard 双写）
+                    FileLog.exportToShared(ctx, FLOW_LOG)
+                    // 先释放闸门，再通知 UI；onDone 抛错也不会把后续启动锁死。
+                    launchGate.release(Thread.currentThread())
+                    runCatching { onDone?.invoke(ok) }
+                }
+            }, "dsh-flow-${mode.name.lowercase()}")
+            launchGate.attach(worker)
+            worker.start()
+            return true
+        } catch (t: Throwable) {
+            // 连线程都创建/启动不了（如资源耗尽）：必须撤销闸门，否则整个进程永久 busy。
+            worker?.let { launchGate.release(it) } ?: launchGate.abortAcquire()
+            AppLog.e("DshFlow", "launch worker failed: ${t.message ?: t.toString()}")
+            onLog("FAIL: 无法启动后台流程：${t.message ?: t.toString()}")
+            onState?.invoke(if (mode == Mode.INSTALL_ONLY) "出错" else "启动失败")
+            runCatching { onDone?.invoke(false) }
+            return false
         }
     }
 
@@ -294,7 +314,7 @@ object DshFlow {
                 "DSH_RUNTIME_SPEC" to File(ctx.filesDir, "dsh-runtime.json").absolutePath,
                 "DSH_APK_VER" to apkVer.toString()
             )
-            val installExit = exec(ctx, "$nodeDir/bin/node ${installScript.absolutePath}", installEnv) { fl(it) }
+            val installExit = exec(ctx, "$nodeDir/bin/node ${installScript.absolutePath}", installEnv, timeoutSec = INSTALL_TIMEOUT_SEC) { fl(it) }
             // 一次性安装 tag 已消费（无论成败），复位避免残留影响下次普通安装
             ctx.getSharedPreferences(AppState.Prefs.CONSOLE, Context.MODE_PRIVATE)
                 .edit().remove("dsh_install_tag").apply()
@@ -382,9 +402,7 @@ object DshFlow {
 
     /** dsh 启动成功后联动拉起状态桥接服务（悬浮窗自动出现；尊重「悬浮窗显示」开关）。 */
     fun ensureBridge(ctx: Context) {
-        if (!ctx.getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-                .getBoolean("overlay_enabled", true)
-        ) return
+        if (!BridgePrefs(ctx).overlayEnabled()) return
         runCatching { StatusBridgeService.start(ctx) }
             .onSuccess { AppLog.i("DshFlow", "bridge started for overlay") }
             .onFailure { AppLog.e("DshFlow", "bridge start failed: ${it.message}") }
@@ -434,7 +452,8 @@ object DshFlow {
                 "DSH_PREFIX" to dshPrefix.absolutePath,
                 "DSH_PROFILE" to "web",
                 "DSH_APK_VER" to apkVer.toString()
-            )
+            ),
+            timeoutSec = STUB_TIMEOUT_SEC
         ) { fl(it) }
         if (exit == 0) {
             MarkerStore.put(ctx, "stub-applied", expected)
@@ -476,7 +495,9 @@ object DshFlow {
                 onLog("  请先停止其他使用端口 $WEB_PORT 的应用（如另一款 DSH 启动器），再返回重试。")
                 return false
             }
-            if (waitForWebReady(ctx, 5_000, onLog)) {
+            // 已有监听分支只看这 5 秒新写入的日志，历史致命错误不得误伤健康实例。
+            val tailOffset = runCatching { File(FileLog.dir(ctx), WEB_LOG).length() }.getOrDefault(0L)
+            if (waitForWebReady(ctx, 5_000, onLog, tailOffset)) {
                 onLog(">> dsh web 已在运行 (http://127.0.0.1:$WEB_PORT)")
                 return true
             }
@@ -504,10 +525,23 @@ object DshFlow {
                 .replace("@LOG_FILE@", File(FileLog.dir(ctx), WEB_LOG).absolutePath)
         )
         launcher.setExecutable(true)
-        // 唯一解释器：内置 Termux bash
-        exec(ctx, "${TermuxRuntime.bashPath(ctx).absolutePath} ${launcher.absolutePath}") { onLog(it) }
+        // 新进程启动前把上一轮 web.log 轮转为 .old：既保留排障证据，又保证
+        // 本次失败检测只看到新进程输出，历史 EADDRINUSE 不会被误判。
+        val webLog = File(FileLog.dir(ctx), WEB_LOG)
+        DshStartupLog.rotateForFreshStart(webLog)
+        val logOffsetBeforeStart = runCatching { webLog.length() }.getOrDefault(0L)
+        // 唯一解释器：内置 Termux bash。启动脚本只负责 nohup 后立即退出；
+        // 若解释器自身卡住，30 秒有界退出，后续 finally 释放闸门后可重试。
+        val launchExit = exec(
+            ctx, "${TermuxRuntime.bashPath(ctx).absolutePath} ${launcher.absolutePath}",
+            timeoutSec = LAUNCHER_TIMEOUT_SEC
+        ) { onLog(it) }
+        if (launchExit != 0) {
+            onLog("✗ 启动脚本执行失败（exit=$launchExit），请查看上方日志后重试")
+            return false
+        }
         onLog(">> dsh web 已后台启动，等待 web 就绪（http://127.0.0.1:$WEB_PORT）…")
-        return waitForWebReady(ctx, 90_000, onLog)
+        return waitForWebReady(ctx, 90_000, onLog, logOffsetBeforeStart)
     }
 
     /**
@@ -587,11 +621,24 @@ object DshFlow {
 
     /** 轮询等待 dsh web 的 HTTP 真正可访问，超时后打印 web 日志尾部。
      *  前 6 秒每 150ms 探测一次（node 冷启动通常 1~3s，尽快感知就绪），之后放宽到 500ms。 */
-    private fun waitForWebReady(ctx: Context, timeoutMs: Long, onLog: (String) -> Unit): Boolean {
+    private fun waitForWebReady(
+        ctx: Context,
+        timeoutMs: Long,
+        onLog: (String) -> Unit,
+        /** 本次启动开始前的日志长度：只据此后新写入的段判断致命退出。 */
+        sinceOffset: Long = 0L,
+    ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         var lastLog = 0L
+        val webLog = File(FileLog.dir(ctx), WEB_LOG)
         while (System.currentTimeMillis() < deadline) {
             if (httpResponds(WEB_PORT)) return true
+            // 进程已因致命错误退出时不再盲等 90 秒：释放闸门并给出真实原因，用户可直接重试。
+            if (DshStartupLog.isFatalSince(webLog, sinceOffset)) {
+                onLog("✗ dsh web 启动即失败（端口冲突、插件加载失败或 Node 已退出），日志尾部：")
+                appendLogTail(webLog, 25, onLog)
+                return false
+            }
             val now = System.currentTimeMillis()
             if (now - lastLog >= 5000) {
                 lastLog = now
@@ -686,6 +733,7 @@ object DshFlow {
         ctx: Context,
         raw: String,
         extraEnv: Map<String, String> = emptyMap(),
+        timeoutSec: Long? = null,
         onLine: (String) -> Unit = {}
     ): Int = Proc.run(
         ProcSpec(
@@ -693,6 +741,7 @@ object DshFlow {
             command = raw,
             envOverrides = extraEnv,
             autoUnlockWxOnInstall = true,
+            timeoutSec = timeoutSec,
             onLine = onLine,
         )
     )

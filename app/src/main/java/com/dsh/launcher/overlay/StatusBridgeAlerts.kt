@@ -33,15 +33,16 @@ object StatusBridgeAlerts {
 
     fun onAiFinished(context: Context, text: String) {
         val now = System.currentTimeMillis()
-        val prefs = context.getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-        if (now - prefs.getLong(LAST_ALERT_AT, 0L) < DEDUPE_MS) return
+        val rawPrefs = context.getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
+        if (now - rawPrefs.getLong(LAST_ALERT_AT, 0L) < DEDUPE_MS) return
         // 主线程回调路径：apply 异步落盘即可（内存值即时可见，去重语义不变）
-        prefs.edit().putLong(LAST_ALERT_AT, now).apply()
+        rawPrefs.edit().putLong(LAST_ALERT_AT, now).apply()
+        val bp = BridgePrefs(context)
 
-        if (prefs.getBoolean("sound_enabled", true)) {
+        if (bp.soundEnabled()) {
             playFinishSound()
         }
-        if (prefs.getBoolean("notify_enabled", true)) {
+        if (bp.notifyEnabled()) {
             postFinishNotification(context, text)
         }
     }

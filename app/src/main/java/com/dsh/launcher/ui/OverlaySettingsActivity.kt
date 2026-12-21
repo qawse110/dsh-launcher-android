@@ -46,6 +46,13 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private lateinit var displayModeSwitch: SwitchMaterial
     private lateinit var autoModeSwitch: SwitchMaterial
     private lateinit var hideWhenIdleSwitch: SwitchMaterial
+    /** 悬浮窗/桥接偏好统一门面；本页不再直接拼 SharedPreferences 键。 */
+    private val bp by lazy { BridgePrefs(this) }
+    /** 外观实时预览宿主（页签重建会换新 View 树，字段随之更新）。 */
+    private var previewView: OverlayPreviewView? = null
+    /** 预览图集按「宠物id:高度」缓存，切换开关时无需反复解码精灵表。 */
+    private var previewAtlasKey: String? = null
+    private var previewAtlas: CodexPetAtlas? = null
     private var permissionHint: TextView? = null
     private var importHint: TextView? = null
     /** TTS 试听结果提示（失败时告知已回退系统引擎，别让用户对着没声音的按钮发愣）。 */
@@ -72,10 +79,9 @@ class OverlaySettingsActivity : AppCompatActivity() {
         setContentView(buildUi())
     }
 
-    private fun prefs() = getSharedPreferences(AppState.Prefs.BRIDGE, Context.MODE_PRIVATE)
-
     private fun buildUi(): ViewGroup {
         // 切换页签会重建视图：先清空可能指向旧 View 树的提示引用；业务状态仍在 prefs/字段中。
+        previewView = null
         permissionHint = null
         importHint = null
         previewHint = null
@@ -134,8 +140,23 @@ class OverlaySettingsActivity : AppCompatActivity() {
             return c
         }
 
+        // 外观实时预览：纯设置页 View，不创建系统悬浮窗、不启动额外服务。
+        currentPage.addView(section("外观实时预览"))
+        card {
+            previewView = OverlayPreviewView(this@OverlaySettingsActivity)
+            addView(previewView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(TextView(this@OverlaySettingsActivity).apply {
+                text = "示例：调用工具 / 正在分析项目。修改下方样式、大小、桌宠和显示内容后立即更新；这里只做外观预览。"
+                textSize = 11f
+                setTextColor(Ui.TEXT_MUTED)
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
         // 悬浮窗样式：状态条 / 桌宠（单选 Chip 组，宽度贴合内容不再挤压）
-        val style = prefs().getString("overlay_style", "pill") ?: "pill"
+        val style = bp.overlayStyle()
         currentPage.addView(section("悬浮窗样式"))
         card {
             addView(Ui.optionChips(
@@ -158,23 +179,27 @@ class OverlaySettingsActivity : AppCompatActivity() {
             currentPage.addView(section("桌宠"))
             card {
                 // 桌宠大小（单选 Chip 组）
-                val currentSize = prefs().getString("pet_size", "medium") ?: "medium"
+                val currentSize = bp.petSize()
                 addView(Ui.optionChips(
                     this@OverlaySettingsActivity,
                     listOf("小" to "small", "中" to "medium", "大" to "large"),
                     currentSize
                 ) { value ->
-                    prefs().edit().putString("pet_size", value).apply()
+                    bp.setPetSize(value)
                     rebuild()
                 }, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ))
-                addSwitch(this, "显示气泡", "桌宠上方显示状态气泡；点击气泡打开 dsh Web", "pet_show_bubble", true)
-                addSwitch(this, "桌宠发声（TTS）", "任务完成/出错/新任务/调用工具时语音播报，互动台词也会朗读（需系统 TTS 引擎）", "pet_tts", true)
-                addSwitch(this, "显示桌宠名称", "气泡中显示桌宠名字（与状态、最近输出一起）", "pet_show_name", true)
-                addSwitch(this, "闲时主动冒泡", "dsh 空闲时桌宠每隔几分钟随机说一句台词（可关闭），说时会朗读", "pet_ambient_bubble", true)
-                addSwitch(this, "拖拽抛落", "松手后桌宠沿抛出方向做抛物线坠落，落地带小弹跳（可关闭改为普通拖动定位）", "pet_fall", true)
+                addSwitch(this, "显示气泡", "桌宠上方显示状态气泡；点击气泡打开 dsh Web", { bp.showPetBubble() }, {
+                    bp.setShowPetBubble(it); refreshOverlayPreview()
+                })
+                addSwitch(this, "桌宠发声（TTS）", "任务完成/出错/新任务/调用工具时语音播报，互动台词也会朗读（需系统 TTS 引擎）", { bp.petTts() }, { bp.setPetTts(it) })
+                addSwitch(this, "显示桌宠名称", "气泡中显示桌宠名字（与状态、最近输出一起）", { bp.showPetName() }, {
+                    bp.setShowPetName(it); refreshOverlayPreview()
+                })
+                addSwitch(this, "闲时主动冒泡", "dsh 空闲时桌宠每隔几分钟随机说一句台词（可关闭），说时会朗读", { bp.showAmbientBubble() }, { bp.setShowAmbientBubble(it) })
+                addSwitch(this, "拖拽抛落", "松手后桌宠沿抛出方向做抛物线坠落，落地带小弹跳（可关闭改为普通拖动定位）", { bp.petFall() }, { bp.setPetFall(it) })
 
                 // 任务完成气泡停留时长（单选 Chip 组；<=0 = 不自动收起）
                 val holdOptions = linkedMapOf(
@@ -184,13 +209,13 @@ class OverlaySettingsActivity : AppCompatActivity() {
                     120_000L to "2分钟",
                     0L to "不收起"
                 )
-                val holdCur = prefs().getLong("pet_completion_hold_ms", 30_000L)
+                val holdCur = bp.petCompletionHoldMs()
                 addView(Ui.optionChips(
                     this@OverlaySettingsActivity,
                     holdOptions.map { (ms, label) -> label to ms },
                     holdCur
                 ) { ms ->
-                    prefs().edit().putLong("pet_completion_hold_ms", ms).apply()
+                    bp.setPetCompletionHoldMs(ms)
                 }, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -203,7 +228,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 })
 
                 val pets = CodexPetStore.scanPets(this@OverlaySettingsActivity)
-                val selected = prefs().getString("pet_id", CodexPetStore.DEFAULT_PET_ID)
+                val selected = bp.petId()
                 for (pet in pets) {
                     addPetRow(this, pet, pet.id == selected)
                 }
@@ -251,31 +276,70 @@ class OverlaySettingsActivity : AppCompatActivity() {
             }
         }
 
+        currentPage.addView(section("位置与吸附"))
+        card {
+            addSwitch(
+                this,
+                "松手自动贴边",
+                "拖动始终限制在屏幕内；轻放时吸附最近的左侧或右侧边，桌宠会走过去。关闭抛落后仅贴边，不坠落；关闭此开关则停在松手处。",
+                { bp.edgeSnapEnabled() },
+                { bp.setEdgeSnapEnabled(it); refreshOverlayPreview() }
+            )
+            addView(Ui.button(
+                this@OverlaySettingsActivity,
+                "重置悬浮窗位置",
+                {
+                    bp.resetPositions()
+                    android.widget.Toast.makeText(
+                        this@OverlaySettingsActivity,
+                        "已恢复状态条和桌宠的默认位置",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                filled = false
+            ), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) })
+            addView(TextView(this@OverlaySettingsActivity).apply {
+                text = "重置会清除两种样式的保存坐标与桌宠停靠点；正在运行的悬浮窗会在下一次状态刷新时回到默认点，不需要重启。关闭吸附后，状态条仍会限制在屏幕范围内。"
+                textSize = 11f
+                setTextColor(Ui.TEXT_MUTED)
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+
         // 显示内容
         currentPage.addView(section("显示内容"))
         card {
-            overlaySwitch = addSwitch(this, "悬浮窗显示", "在其它应用上层显示 dsh 运行状态（关闭后普通与无障碍通道的悬浮窗一并隐藏）", "overlay_enabled", true) { checked ->
-                if (checked) StatusBridgeService.resetDismissed(this@OverlaySettingsActivity)
-            }
-            showStatusSwitch = addSwitch(this, "显示状态", "显示思考中 / 输出中 / 调用工具等状态", "show_status", true)
-            showLastTextSwitch = addSwitch(this, "显示最近输出", "悬浮窗中附带最近 AI 文本", "show_last_text", true)
-            hideWhenIdleSwitch = addSwitch(this, "空闲时隐藏", "dsh 空闲时自动隐藏悬浮窗，减少打扰", "hide_when_idle", false)
-            autoModeSwitch = addSwitch(this, "智能适配内容", "内容少时紧凑显示，内容多时自动展开 3 行", "display_mode_auto", true) { checked ->
+            overlaySwitch = addSwitch(this, "悬浮窗显示", "在其它应用上层显示 dsh 运行状态（关闭后普通与无障碍通道的悬浮窗一并隐藏）",
+                { bp.overlayEnabled() }, { checked ->
+                    bp.setOverlayEnabled(checked)
+                    if (checked) BridgePrefs(this@OverlaySettingsActivity).resetDismissed()
+                })
+            showStatusSwitch = addSwitch(this, "显示状态", "显示思考中 / 输出中 / 调用工具等状态", { bp.showStatus() }, {
+                bp.setShowStatus(it); refreshOverlayPreview()
+            })
+            showLastTextSwitch = addSwitch(this, "显示最近输出", "悬浮窗中附带最近 AI 文本", { bp.showLastText() }, {
+                bp.setShowLastText(it); refreshOverlayPreview()
+            })
+            hideWhenIdleSwitch = addSwitch(this, "空闲时隐藏", "dsh 空闲时自动隐藏悬浮窗，减少打扰", { bp.hideWhenIdle() }, { bp.setHideWhenIdle(it) })
+            autoModeSwitch = addSwitch(this, "智能适配内容", "内容少时紧凑显示，内容多时自动展开 3 行", { bp.displayModeAuto() }, { checked ->
+                bp.setDisplayModeAuto(checked)
                 displayModeSwitch.isEnabled = !checked
-            }
-            displayModeSwitch = addSwitch(this, "完整模式", "内容较多时固定显示 3 行（智能适配关闭时生效）", "display_mode_full", false)
-            displayModeSwitch.isChecked = prefs().getString("display_mode", "compact") == "full"
-            displayModeSwitch.isEnabled = !prefs().getBoolean("display_mode_auto", true)
-            displayModeSwitch.setOnCheckedChangeListener { _, checked ->
-                prefs().edit().putString("display_mode", if (checked) "full" else "compact").apply()
-            }
+                refreshOverlayPreview()
+            })
+            displayModeSwitch = addSwitch(this, "完整模式", "内容较多时固定显示 3 行（智能适配关闭时生效）", { bp.displayModeFull() }, { checked ->
+                bp.setDisplayModeFull(checked)
+                refreshOverlayPreview()
+            })
+            displayModeSwitch.isEnabled = !bp.displayModeAuto()
         }
 
         // 提醒方式
         currentPage.addView(section("提醒方式"))
         card {
-            soundSwitch = addSwitch(this, "声音提示", "AI 输出结束后由应用自身播放提示音", "sound_enabled", true)
-            notifySwitch = addSwitch(this, "通知提示", "发送静默通知（不附带提示音）", "notify_enabled", true)
+            soundSwitch = addSwitch(this, "声音提示", "AI 输出结束后由应用自身播放提示音", { bp.soundEnabled() }, { bp.setSoundEnabled(it) })
+            notifySwitch = addSwitch(this, "通知提示", "发送静默通知（不附带提示音）", { bp.notifyEnabled() }, { bp.setNotifyEnabled(it) })
         }
 
         currentPage = pages[1]
@@ -303,8 +367,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
             }
             val previewBtn = Ui.button(this@OverlaySettingsActivity, "试听当前音色", {
                 val ctx = this@OverlaySettingsActivity
-                val v = prefs().getString("tts_edge_voice", "zh-CN-XiaoxiaoNeural")
-                    ?: "zh-CN-XiaoxiaoNeural"
+                val v = bp.ttsEdgeVoice()
                 // 试听也走持有者登记（S2/L4）：旧实现每次点击都调 init 会覆盖桌宠注册的
                 // fallback，试听一次之后桌宠的 Edge 失败回落就断了；而且计数会虚高，
                 // 页面销毁后仍有残留持有者，EdgeTts 永远停不了机。
@@ -324,9 +387,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 EdgeTts.enqueue("你好，这是当前的语音效果。", v, EdgeTts.Mode.FLUSH)
             }, filled = true)
             fun refresh() {
-                val cur = prefs().getString("tts_engine", "system") ?: "system"
-                val v = prefs().getString("tts_edge_voice", "zh-CN-XiaoxiaoNeural")
-                    ?: "zh-CN-XiaoxiaoNeural"
+                val cur = bp.ttsEngine()
+                val v = bp.ttsEdgeVoice()
                 voiceBtn.text = "音色：" + (voices[v] ?: v) + "  ▸"
                 val edge = cur == "edge"
                 voiceBtn.visibility = if (edge) View.VISIBLE else View.GONE
@@ -335,24 +397,23 @@ class OverlaySettingsActivity : AppCompatActivity() {
             val engineRow = Ui.optionChips(
                 this@OverlaySettingsActivity,
                 listOf("系统引擎（离线）" to "system", "Edge 在线语音" to "edge"),
-                prefs().getString("tts_engine", "system") ?: "system"
+                bp.ttsEngine()
             ) { next ->
-                if ((prefs().getString("tts_engine", "system") ?: "system") != next) {
-                    prefs().edit().putString("tts_engine", next).apply()
+                if (bp.ttsEngine() != next) {
+                    bp.setTtsEngine(next)
                     setContentView(buildUi())
                 }
             }
             // 音色一次弹窗全列出、单选直达——不再逐个点击轮换
             voiceBtn.setOnClickListener {
-                val cur = prefs().getString("tts_edge_voice", "zh-CN-XiaoxiaoNeural")
-                    ?: "zh-CN-XiaoxiaoNeural"
+                val cur = bp.ttsEdgeVoice()
                 val keys = voices.keys.toList()
                 val labels = voices.values.toTypedArray()
                 val checked = keys.indexOf(cur).coerceAtLeast(0)
                 AlertDialog.Builder(this@OverlaySettingsActivity)
                     .setTitle("选择 Edge 音色")
                     .setSingleChoiceItems(labels, checked) { dlg, which ->
-                        prefs().edit().putString("tts_edge_voice", keys[which]).apply()
+                        bp.setTtsEdgeVoice(keys[which])
                         dlg.dismiss()
                         refresh()
                     }
@@ -438,13 +499,13 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 60 to "1小时",
                 -1 to "常驻"
             )
-            val current = prefs().getInt("idle_keepalive_min", PowerGovernor.DEFAULT_IDLE_KEEPALIVE_MIN)
+            val current = bp.idleKeepAliveMinutes(PowerGovernor.DEFAULT_IDLE_KEEPALIVE_MIN)
             addView(Ui.optionChips(
                 this@OverlaySettingsActivity,
                 options.map { (minutes, label) -> label to minutes },
                 current
             ) { minutes ->
-                prefs().edit().putInt("idle_keepalive_min", minutes).apply()
+                bp.setIdleKeepAliveMinutes(minutes)
                 PowerGovernor.setIdleKeepAliveMinutes(minutes) // 立即生效
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -501,14 +562,43 @@ class OverlaySettingsActivity : AppCompatActivity() {
         outerRoot.addView(pages[activeTab.coerceIn(0, 2)], LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
+        refreshOverlayPreview()
         return ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(outerRoot)
         }
     }
 
+    /** 用固定示例状态刷新预览；只读偏好/图集，不写设置、不触发 TTS 或网络。 */
+    private fun refreshOverlayPreview() {
+        val preview = previewView ?: return
+        if (bp.overlayStyle() == "pet") {
+            val pets = CodexPetStore.scanPets(this)
+            val pet = pets.firstOrNull { it.id == bp.petId() } ?: pets.firstOrNull() ?: CodexPetStore.defaultPet()
+            val heightDp = bp.petHeightDp()
+            val key = pet.id + ":" + heightDp
+            val atlas = if (previewAtlasKey == key) previewAtlas else {
+                CodexPetStore.openAtlas(this, pet, heightDp)?.also {
+                    previewAtlasKey = key
+                    previewAtlas = it
+                }
+            }
+            val sample = "正在分析项目结构并整理下一步修改建议。"
+            val bubble = OverlayText.petBubble(
+                "running", sample, "tool/call", pet.displayName,
+                bp.showPetName(), bp.showStatus(), bp.showLastText()
+            )
+            preview.showPet(atlas, heightDp, bubble, bp.showPetBubble())
+        } else {
+            val sample = "正在分析项目结构并整理下一步修改建议，稍后会给出完整的重构方案与验证结果。"
+            preview.showPill(
+                "running", sample, "tool/call", bp.showStatus(), bp.showLastText(), bp.useFullMode(sample)
+            )
+        }
+    }
+
     private fun setStyle(style: String) {
-        prefs().edit().putString("overlay_style", style).apply()
+        bp.setOverlayStyle(style)
         rebuild()
     }
 
@@ -524,7 +614,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                prefs().edit().putString("pet_id", pet.id).apply()
+                bp.setPetId(pet.id)
                 rebuild()
             }
         }
@@ -620,8 +710,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
         container: LinearLayout,
         title: String,
         desc: String,
-        key: String,
-        default: Boolean,
+        getter: () -> Boolean,
+        setter: (Boolean) -> Unit,
         onChecked: ((Boolean) -> Unit)? = null
     ): SwitchMaterial {
         val row = LinearLayout(this).apply {
@@ -644,9 +734,9 @@ class OverlaySettingsActivity : AppCompatActivity() {
             setLineSpacing(dp(1).toFloat(), 1f)
         })
         val sw = SwitchMaterial(this)
-        sw.isChecked = prefs().getBoolean(key, default)
+        sw.isChecked = getter()
         sw.setOnCheckedChangeListener { _, checked ->
-            prefs().edit().putBoolean(key, checked).apply()
+            setter(checked)
             onChecked?.invoke(checked)
         }
         row.contentDescription = title + "：" + desc
@@ -821,6 +911,9 @@ class OverlaySettingsActivity : AppCompatActivity() {
         runCatching { previewTts?.shutdown() }
         previewTts = null
         previewHint = null
+        previewView = null
+        previewAtlas = null
+        previewAtlasKey = null
         super.onDestroy()
     }
 

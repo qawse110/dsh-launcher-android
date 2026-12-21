@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.21.0**（versionCode 315）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.22.0**（versionCode 317）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -145,6 +145,35 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## v4.22.0 悬浮窗重构与体验升级（versionCode 317）
+
+本版在 v4.21.1 启动修复之上继续，保留状态条 pill、Codex 桌宠 pet、旧偏好键、已保存位置与普通/无障碍提醒让位规则。
+
+- **偏好收口**：[BridgePrefs.kt](app/src/main/java/com/dsh/launcher/overlay/BridgePrefs.kt) 扩展为悬浮窗设置的具名读写门面，管理器、设置页、桥接提醒与保活服务不再各自拼偏好键；新增 `overlay_edge_snap`（默认开）与 `overlay_position_reset_seq`，旧键名和旧数据保持兼容。
+- **纯逻辑独立**：新增 [OverlayGeometry.kt](app/src/main/java/com/dsh/launcher/overlay/OverlayGeometry.kt)（默认位置、全窗夹紧、左右贴边、拖拽抛掷速度估算、桌宠气泡落位）与 [OverlayText.kt](app/src/main/java/com/dsh/launcher/overlay/OverlayText.kt)（来源/标题/正文拼装与截断）；新增 JVM 回归 `OverlayGeometryTest` 29 项、`OverlayTextTest` 11 项，共 **40 项**。
+- **窗口生命周期**：新增 [OverlayWindowHost.kt](app/src/main/java/com/dsh/launcher/overlay/OverlayWindowHost.kt) 统一 WindowManager 的挂载、移动、移除；`BridgeOverlayManager.release()` 改为幂等清理主窗/气泡/垃圾桶及动画回调并释放 TTS，重复调用或窗口已被系统移除不会抛异常。管理器行数并未下降（1243 → 1300），净增来自吸附/重置/触觉反馈编排；改善来自职责边界和可单测逻辑，而不是简单删代码。
+- **拖动与贴边体验**：状态条和桌宠拖动过程始终把整个窗口夹紧在屏幕内；松手未抛掷时，开启吸附则停靠最近左右边缘。桌宠轻放会记录贴边停靠点并沿该高度走过去，快速甩动仍沿用原抛落物理后回到边缘；收到 `ACTION_CANCEL` 恢复拖动前坐标。拖动时降低窗口透明度，垃圾桶进入/离开有轻触觉反馈。
+- **设置页升级**：[OverlaySettingsActivity.kt](app/src/main/java/com/dsh/launcher/ui/OverlaySettingsActivity.kt) 新增 [OverlayPreviewView.kt](app/src/main/java/com/dsh/launcher/overlay/OverlayPreviewView.kt) 的外观实时预览：状态条与真实桌宠精灵/气泡并排示意，随样式、大小、桌宠兼容包、显示名称等设置即时刷新；新增「贴边吸附」开关和「重置位置」按钮。重置会清掉已保存坐标并递增序号，运行中的悬浮窗在下一轮状态轮询立即回默认位，不需要重启应用。
+
+### v4.22.0 验证
+- **JVM 与构建**：最终在真机发现并修复「桌宠距停靠点 1～4px 提前停住、覆盖精确坐标」后重新全量验证：`testDebugUnitTest assembleDebug assembleRelease` **BUILD SUCCESSFUL in 1m 29s**，**141/141 通过**（原 101 + 悬浮窗新增 40），`skipped=0 failures=0 errors=0`；`git diff --check` 退出 0。
+- **真机设备**：SHARP 803SH / Android 11，应用内服务自有 node 监听 3080。测量使用调试签名候选包通过应用内官方环境与设置页操作，最终装回非 DEBUGGABLE Release；不触碰占用过端口的其他应用内容，测试后已停用该其他应用。
+- **状态条**：慢拖到右侧松手，偏好保存 `overlay_x=832, overlay_y=943`，窗口停在右侧；一次大幅甩动越界后最终保存 `x=12,y=12`，整窗被夹紧在左上而未丢出屏幕。关闭吸附后拖到中间保存 `x=556,y=744` 且不自动靠边；重新开启吸附默认值为 true。点击重置清除坐标键，运行中的状态条立即回默认左侧（见 `docs/screenshots/v4.22-pill-*.png`、`v4.22-settings-*.png`）。
+- **桌宠与预览**：切到真实桌宠后设置页预览展示真实精灵与气泡，关闭显示名称后真实气泡立即缩为「dsh 空闲」、预览同步去名；高速拖动会抛落再回边，最终 `pet_x=13,pet_y=1686` 落地。**慢速轻放路径**专项复测：从左侧 `(15,619)` 慢拖至右侧松手，立即记录 `pet_x=736,pet_y=798,pet_home_x=736,pet_home_y=798`，行走结束及 5 秒后仍精确为 `(736,798)`，未坠落到底。修复前右行首次实测停在 `pet_x=15` 而 `pet_home_x=12`，促使增加结束前整数对齐；修复后重新构建并复测一致（见 `docs/screenshots/v4.22-pet-*.png`）。
+- **最终含修复 Release**：77,026,225 字节，SHA-256 `62b43cad1e7c0b677c9ac231529c344568e3a2214bd2c1e5e9ced32df900f6ba`；Debug 82,698,528 字节，SHA-256 `5d9b9229a932e505110df517b78c50da27e5f3944dc87e0112d66e410773d434`。装回后确认版本 4.22.0/317 非 DEBUGGABLE，自有 node PID 32295/32677 监听 127.0.0.1:3080，WebView 正常打开，状态条可见；测试后偏好恢复为 pill、吸附开、显示名称开、坐标键已清，设备日志无本应用 FATAL。
+- **验证边界**：40 项新增测试覆盖纯几何与文本，不自动验证 WindowManager、真实手势、触觉反馈或 TTS；拖动中透明度为代码路径，未做逐像素透明度测量。设备测试依赖 adb 输入，轻放行走约一屏距离内数百毫秒完成，数据坐标以首轮立即读取与 5 秒后读数记录。本版为本地候选，未提交、打标签、推送或发布。
+
+## v4.21.1 修复启动竞态与异常中断后的恢复（versionCode 316）
+
+- **根因**：`Supervisor.reviveWebIfDue` 在启动/装配期间仍可按冷却时间直接再拉一个 `dsh web`；dsh 先加载整棵插件树、最后才监听 3080，期间“HTTP 不可达”被 watchdog 误当故障。重复进程后到者因 `EADDRINUSE` 退出并覆盖 `web.log`（其中含本次入口 token）。同时 `DshFlow` 只有裸 `AtomicBoolean` busy，没有 owner 自愈；`MainActivity` 在闸门拒绝时把“未受理”当作本次启动失败。
+- **修复**：watchdog 在写冷却时间或增加失败计数之前先检查 `DshFlow.isBusy()` 与 3080 已有监听，启动主流程期间一律让位。`DshFlow` 改用单 owner 的 [FlowGate.kt](app/src/main/java/com/dsh/launcher/core/FlowGate.kt)：线程创建/启动失败自动撤销、owner 异常终止后下次可回收、过期线程不能清掉新主人；`launch()` 返回是否受理，`MainActivity` 只对受理的流程进入启动态，被并发拒绝时恢复界面交给轮询。
+- **快速失败与有界等待**：每次真正拉起 web 前把旧 `web.log` 轮转为 `web.log.old`，就绪等待只检查本次新写入段的 `EADDRINUSE`、`Node.js v` 或 `dsh: startup failed`（历史错误不误伤），发现即结束等待并释放闸门；安装、Android 兼容修复、启动脚本分别有 18 分钟、5 分钟、30 秒上限。
+- **自动验证**：新增 `FlowGateTest` 3 项、`DshStartupLogTest` 6 项、`SupervisorReviveGuardTest` 3 项，共 12 项；全量 JVM **101/101 通过**（原 89 + 新增 12），`skipped=0 failures=0 errors=0`；`testDebugUnitTest assembleDebug assembleRelease` 用时 **1m 56s**，BUILD SUCCESSFUL。
+- **真机压力验证（SHARP 803SH / Android 11）**：v4.21.1 调试包覆盖旧数据、保留 `running=true` 后启动，首轮完整装配 `17:21:37 → 17:22:28` 成功，本次流程仅一个自有进程树，`web.log` 无 `EADDRINUSE`/`startup failed`；应用日志记录 watchdog **49 次**「安装/启动流程进行中，跳过本次拉起」，其冷却时间戳维持流程开始前的 `17:21:14`、失败计数维持 `3`，未被本次启动消耗。自有服务监听 UID `10440`，WebView 实际加载（[截图1](docs/screenshots/v4.21.1-startup-guarded-webui.png)）。
+- **中断恢复实测**：启动进入等待阶段后于 `17:24:12` 对本应用 `force-stop` 模拟异常中断，确认无自有进程/监听残留；不重启手机直接于 `17:24:24.956` 再启，新流程自动受理，`17:24:47.247` 输出 `OK 启动完成 (http://127.0.0.1:3080)`，全程约 22 秒、新 `web.log` 致命标记为 0，自有 node 重新监听且 WebView 正常打开（[截图2](docs/screenshots/v4.21.1-recovered-webui.png)）。
+- **已知边界**：测试数据从未选择工作区，恢复后的 DSH 页面显示其自身的「无法创建默认工作区，请通过选择工作区选择文件夹」提示；这是 DSH 工作区引导，启动流程已完成并进入 WebUI。应用未在用户设备复现其全部私有日志路径，无模型账号实际任务仍不在本轮验证范围。
+- 本版为本地修复候选；Debug/Release 使用本地调试证书，未提交、未推送、未发布。
 
 ## v4.21 试验性纳入桌面/开发插件并移除 B 站解读（16 → 19）
 
