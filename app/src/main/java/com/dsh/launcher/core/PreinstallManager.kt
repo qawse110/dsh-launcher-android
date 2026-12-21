@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * 首次安装的可选插件在线安装器。
- * - 规格只来自 PreinstallCatalog 的固定精确版本；持久化 id 只用于查目录，绝不直接进命令。
+ * - 规格只来自 PreinstallCatalog 的固定 npm 精确版本或白名单 GitHub 固定提交；持久化 id 只用于查目录，绝不直接进命令。
  * - 使用当前安装同一套内置 Node / 官方 dsh CLI / Termux 环境。
  * - 单个插件失败（网络、超时、版本、引擎等）不会抛出到 DshFlow 主流程，也不回滚已成功的基础安装。
  */

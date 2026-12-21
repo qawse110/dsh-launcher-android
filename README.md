@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.18.0**（versionCode 312）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.21.0**（versionCode 315）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -145,6 +145,30 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## v4.21 试验性纳入桌面/开发插件并移除 B 站解读（16 → 19）
+
+- **移除**：`dsh-bili-watch` 不再出现在新安装候选清单；仅改目录，不卸载已安装的 B 站扩展、不删其数据或待处理历史。旧的已持久化选择若仍含该 id，通过原有 normalize/未知 id 防御忽略，不会映射到其他插件。
+- **试验性新增 3 个 npm 固定版本**：`dsh-rewind-plugin@0.29.0`（会话回滚，MIT）、`dsh-flash-presets@0.4.3`（精简预设组合，MIT）、`dsh-ego-browser@0.17.3`（Agent 浏览器，GPL-3.0-only）。三项来自运行中的 desktop profile，摘要均以「实验选项」开头并默认不勾选；是否试用由用户决定。
+- **顾问开发版来自 GitHub 而非本地路径**：`@yjh051108/dsh-advisor` v1.2.0（Apache-2.0）的公开源为 https://github.com/yjh051108/dsh-advisor 。Android 无法解析桌面 `link:D:/code/dsh-advisor`，因此 `PreinstallCatalog` 对该白名单包生成 `github:yjh051108/dsh-advisor#b517dda3c393bbec93aef8780c53d8298124f0d4`（tag `v1.2.0` 对应提交，与本地源码 HEAD 一致，GitHub 已跟踪构建后的 `lib/`），由同一条官方 `dsh plugin add` 在线获取；不打进 APK、不使用本地 tarball、不自动更新。安装需 GitHub 网络访问，顾问复核还需配置模型。
+- **预期能力边界（不承诺 Android 可用）**：回滚的原生存储仅支持 glibc Linux/桌面；Android 上加载器可能降级为原生不可用，会话界面或可加载但工作区文件恢复/检查点预计不可用。精简预设可能注册预设，但随包 `fl_bash` 只有 Windows x64，手机缺该工具，且预设会改变模型/压缩偏好。Agent 浏览器需要可用的桌面 Chrome/Chromium，APK 不携带浏览器，手机端可能无法启动；其 GPL 源码包仅由用户选择后在线获取。以上为纳入时的桌面能力预期；v4.21.0 真机安装/加载补测结果见本节末条，失败仍沿用单项隔离报告，不影响基础安装或其他成功项。
+- **校验与版本**：目录共 19 项、全部默认未选；新增固定提交白名单校验（换 commit、换仓库、范围版本或额外字符均拒绝），保留原有 npm 精确规格与未知 id 防护。未改服务状态机、迁移、pending 编解码或内置四插件。版本 v4.21.0（versionCode 315）。README 旧版中列为排除的项以本节为准。
+
+- **真机实测（803SH / Android 11，2026-12-21）**：清空本应用测试数据后，v4.21.0 调试包正常进入首装选择页；逐屏合并界面语义树得到 19 条唯一来源（npm 18 条 + GitHub 固定提交 1 条），无 B 站项，所有复选框默认未选。点选「顾问复核（开发版）」后边框、勾选框、底部汇总与无障碍来源文本同步更新。实际点击安装并启动：基础环境约 2 分钟安装完成，pnpm 用 37 秒从 GitHub 固定提交下载并登记 `@yjh051108/dsh-advisor`，流程日志 `1 ok, 0 failed / 1 selected`，web profile 依赖和 `node_modules` 实际版本 1.2.0 均落盘，`last_results=@yjh051108/dsh-advisor=installed`。该轮测试机固定端口曾被另一应用（uid 10463 的 node）监听，当时的运行态边界见下条补测。首装截图见 `docs/screenshots/v4.21-preinstall-*.png`。
+
+- **释放端口后的运行态补测（803SH / Android 11，2026-12-21 16:02）**：按用户要求仅 `force-stop com.dsh.nextapp1`，其 `u0_a63` 进程与 3080 监听消失；启动 v4.21.0 后 `flow.log` 记录本应用自己的 `node`（uid 10440）启动成功并监听 `127.0.0.1:3080`，WebView 实际加载 DSH 首页，预装结果弹窗显示「顾问复核（开发版）· 在线安装完成」，插件页「已安装插件」中 `@yjh051108/dsh-advisor` 的启用开关为开。随后用应用内 Node 24.24.0 / pnpm 11.7.0 的官方 `dsh plugin --profile web add` 逐项实测：`dsh-rewind-plugin@0.29.0` 6.7 秒、`dsh-flash-presets@0.4.3` 9.6 秒、`dsh-ego-browser@0.17.3` 8.7 秒，退出码均为 0，版本与 profile 依赖已落盘。重启应用后本应用服务再次就绪（约 18 秒），DSH 插件页实拍到上述四项均出现在「已安装插件」且启用开关为开；`web.log` 记录 `flash-presets` 的 core、promptCache、planMode、alias 等已挂载，同时明确记录随包 `fl-bash` 在 `android-arm64` 被跳过。**功能边界**：未登录模型账号/未配置 API Key，因此未执行模型复核、对话回退或浏览器自动化任务；Android 缺回滚的原生文件存储，工作区文件恢复仍不可用；`fl-bash` 已实测未加载，预设组合本身可加载；Agent 浏览器未验证实际启动。**额外观察**：浏览插件页期间 `web.log` 于 16:00:01 被一次 `EADDRINUSE 127.0.0.1:3080` 的失败启动覆盖，但原来由启动器拉起的 `node` 树与监听仍在、WebView 正常可用；`flow.log` 该次仅有一次启动记录，触发来源未定位。截图见 `docs/screenshots/v4.21-own-web-*.png` 与 `docs/screenshots/v4.21-install-result.png`。
+
+## v4.20 继续扩充首装可选预装插件（13 → 16）
+
+- **再增 3 项**：`ds-harness-remote@0.6.11`（远程访问：**高级选项**，经端到端加密 P2P 从其他设备访问本机会话与工作区）、`@xmanrui/dsh-im@5.14.0`（IM 消息渠道：**进阶选项**，连接微信、飞书、钉钉、QQ、Telegram 等，需配置账号）、`dsh-mobile-plugin@0.5.209`（移动桥接：**进阶选项**，为官方 DSH 移动 App 提供连接桥接，与本启动器本地 WebView 定位有重叠、按需选择）。三项仍是当前运行中的 desktop DSH 0.3.0-rc.4 profile 已启用项，npm 固定版本已发布、许可证 MIT；APK 只带清单，不内置插件本体。原有 13 项、默认全不勾选、四离线内置与安装/重试行为不变。
+- **依赖与失败边界**：三项核心包为 JS/Web，但声明了可选原生增强/媒体依赖（如远程的 WebRTC、IM 的媒体解码、移动桥接的桌面壳/Tailcat）；这些不是基础聊天与连接能力的强制项，Android 上是否跳过由所选版本的 pnpm 决定。未在本轮逐项完成 Termux 在线安装实测；若某项依赖失败，沿用既有隔离失败报告，不影响基础安装与其他成功项。需外部账号、移动端或中继设置的插件仅在对应摘要与文档提示，不自动启用。
+- **仍未纳入**：`dsh-rewind-plugin`（不可替代原生 .node）、`dsh-flash-presets`（捆绑 Windows fl-bash）、`dsh-mole`（仅桌面 OS）、`dsh-ego-browser`（依赖桌面浏览器）、`@yjh051108/dsh-advisor`（本机 link 开发包）、`ds-bot` / `multisim-mcp-dsh-plugin`（当前未启用且非适配候选）。版本 v4.20.0（versionCode 314），测试断言总数 16、精确规格及高级/进阶提示。v4.21 起其中 rewind、flash-presets、ego-browser 与顾问 GitHub 开发版已按用户要求改为试验性可选项，详见上节。
+
+## v4.19 扩充首装可选预装插件（10 → 13）
+
+- **新增 3 项可选插件**：`dsh-better-sidebar@0.35.1`（增强侧栏：工作台与窄屏抽屉）、`dsh-bili-watch@0.4.24`（B 站视频解读：字幕/评论/弹幕，转写抽帧需另装依赖）、`dsh-perm-gate@5.10.85`（权限审批门控：**高级选项**，改变工具审批方式，增加自动审查与人工确认档位）。三项均来自正在运行的 DSH 0.3.0-rc.4 desktop profile 实际启用列表，npm 对应固定版本已发布、许可证 MIT，直接分发包不含原生二进制或额外强制依赖；APK 仍不内置这些插件本体，由用户勾选后在线安装。默认全部未选，原有 10 项及四个离线内置组件不变。
+- **筛选边界与提示**：权限审批门控因会改变工具授权流程，仅在候选项摘要明确标注「高级选项」，默认不勾选，普通用户可不安装；已启用该策略的桌面 profile 会保留相应审批档位。`dsh-rewind-plugin`（原生 .node）、`dsh-flash-presets`（捆绑 Windows fl-bash）、`dsh-mole`（仅桌面 OS）、`dsh-ego-browser`（依赖桌面浏览器）、`ds-harness-remote`（可选原生 WebRTC 且涉及远程中继）、`@xmanrui/dsh-im`（外部账号与可选原生媒体依赖）及 `dsh-mobile-plugin`（官方移动 App 的桌面桥接，与本启动器定位重叠）在 v4.19 暂未列入；这三项已在 v4.20 重新评估为带「高级选项/进阶选项」提示的可选预装项，其余仍不纳入。高级用户始终可在 DSH 或插件管理中自行安装。
+- **数据与兼容**：仍使用原有 pending/结果/重试链路和固定规格校验，没有新增权限、服务状态机或安装参数；版本号升到 v4.19.0（versionCode 313），测试补充新增项标题、精确规格、总数与排除清单断言。
 
 ## v4.18 连续使用与 WebView 韧性
 

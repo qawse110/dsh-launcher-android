@@ -91,7 +91,7 @@ class PreinstallActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         list.addView(TextView(this).apply {
             text = "4 个平台内置组件始终随包安装。下面是运行中的 DSH " + PreinstallCatalog.SOURCE_DSH_VERSION +
-                " 已验证启用的可选扩展；选中项将在安装时从 npm 在线获取，不打入 APK。均为第三方社区插件，不选也可以继续。"
+                " 的可选第三方扩展：选中项在安装时从 npm 或 GitHub 获取，不打入 APK。标注实验/开发版的项可能有桌面依赖，请按需选择；不选也可继续。"
             textSize = 13.5f
             setTextColor(Ui.TEXT_SECONDARY)
             setLineSpacing(dp(3).toFloat(), 1f)
@@ -168,7 +168,8 @@ class PreinstallActivity : AppCompatActivity() {
             setPadding(0, dp(4), 0, 0)
         })
         texts.addView(TextView(this).apply {
-            text = "npm · " + item.spec
+            val sourceLabel = if (item.gitCommit != null) "GitHub" else "npm"
+            text = sourceLabel + " · " + item.spec
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Ui.TEXT_SECONDARY)
@@ -194,7 +195,7 @@ class PreinstallActivity : AppCompatActivity() {
             card.setCardBackgroundColor(if (on) Ui.withAlpha(Ui.BRAND, 0x26) else Ui.SURFACE_CONTAINER)
             card.strokeColor = if (on) Ui.BRAND else Ui.withAlpha(Ui.OUTLINE, 0xBB)
             card.contentDescription = item.title + "，" + (if (on) "已选择" else "未选择") + "。" +
-                item.summary + " 来源 npm " + item.spec + "。点击切换。"
+                item.summary + " 来源 " + (if (item.gitCommit != null) "GitHub" else "npm") + " " + item.spec + "。点击切换。"
             if (Build.VERSION.SDK_INT >= 30) card.stateDescription = if (on) "已选择" else "未选择"
         }
         bind()
@@ -211,7 +212,7 @@ class PreinstallActivity : AppCompatActivity() {
         summary.text = if (n == 0) {
             "未选择在线插件 · 仅安装 4 个内置组件"
         } else {
-            "已选 " + n + " 个 · 安装时从 npm 在线下载"
+            "已选 " + n + " 个 · 安装时在线获取（npm / GitHub）"
         }
         installBtn.text = if (n == 0) "跳过预装并安装" else "安装并启动（已选 " + n + " 个）"
         installBtn.contentDescription = summary.text.toString() + "。" + installBtn.text
