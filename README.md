@@ -163,6 +163,7 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 - **真实设备**（SHARP 803SH / Android 11 / arm64）：升级后经官方插件命令完成保留数据迁移，`files/plugins/dsh-web-mobile/package.json` 为 3.4.1，profile 仅引用新的内置移动端依赖；设备归档/安装器哈希与 APK 内资产一致。真实模型会话回归验证 Android 端可产生会话持久化文件并继续工具调用，`flock` 探针验证同进程/跨进程互斥与释放后重锁。
 - **移动端真机**：360×686 CSS 视口（DPR 3）下主页、左抽屉、设置底部 sheet 与插件面板可正常显示与操作。真实系统返回键验证：欢迎弹窗→仅关弹窗；抽屉→仅关抽屉；设置叠抽屉→设置、抽屉、启动器逐层；插件列表→真实返回留在 WebView 回主页，第二次才回启动器；插件列表→「更多」子页→第三次真实返回才回启动器。
 - **本地候选产物**（调试证书签名，不是 GitHub 正式资产）：Debug 82,429,888 字节，SHA-256 `50893512a25a09a4b84424716945cf53f8a82e2339514e836a990c8b4f8854d9`；Release 76,808,777 字节，SHA-256 `a8731877610f6f918ad9b5c39d92517fe48a4a8fde4038e0ff623e50546af485`。正式签名资产由 `v4.23.0` 标签触发的 Release APK 工作流生成；发布信息见本版末尾。
+- **正式发布**：提交 `300bcf2963a42b0548617d7597c8d268858e6b2d`，附注标签 `v4.23.0`，[GitHub Release](https://github.com/qawse110/dsh-launcher-android/releases/tag/v4.23.0) 已正式发布（非草稿、非预发布）。发布资产 `DshLauncher-v4.23.0.apk` 为 76,808,677 字节，SHA-256 `a87fe5ebd62e32c7ec7b7ef3afee03128300ec080fb3a38ac68b84002eb1ab4b`，与 GitHub API asset digest 及本地下载复算一致；与本地调试证书候选的体积和哈希不同。`aapt2` 核对包名 `com.dsh.launcher`、versionCode 318、versionName 4.23.0；`apksigner` 验证通过（APK Signature Scheme v2=true），证书 `CN=DshLauncher, O=dsh`，SHA-256 指纹 `99974d321ffa5f47c427a6d412e1e47a914fbd2f08133d3dc896ea192fa0fcb0`。CI、Build APK、Release APK 三项工作流均成功。
 - **未逐项验证的边界**：右侧文件面板真实打开/关闭未正向验证（仅验证不响应 Escape 的标记不吞返回）；输入法键盘弹出后的视口/遮挡未实测；上游 #302 复制按钮与 #306 任务详情弹窗比例未在真实会话操作复测；Chromium 自动识别只对已安装的测试机环境验证，未包含浏览器下载/安装流程。
 
 ## v4.22.0 悬浮窗重构与体验升级（versionCode 317）
