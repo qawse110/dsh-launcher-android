@@ -160,7 +160,7 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 - **构建与验证**：Node补丁自测7/7；Gradle `testDebugUnitTest assembleDebug assembleRelease` 144/144通过，`BUILD SUCCESSFUL in 2m 29s`；Release候选签名验证通过（certificate DN `CN=DshLauncher, O=dsh`）；内置补丁7文件共21,753 bytes在APK中与仓库逐字节一致。模型菜单pane、真实工具调用行、对话状态胶囊需真实模型/会话，未验证。
 - **本地候选产物**：Debug 82,440,704字节，SHA-256 `ebc92a5c0db143f9df33e2e558fde68b7bbcaa9c04535c2bfb15e4ce39f4e4c5`；Release 76,819,093字节，SHA-256 `0a211f57e447d1ac23453210c0021d056d9fd4efabb820a76dc15a2885848099`。正式发布资产由 `v4.24.0` 标签触发的 Release APK 工作流构建；发布信息见下方回填。
 
-<!-- RELEASE_EVIDENCE -->
+- **正式发布**：提交 `06e2d793fab952e560b044b88f28b37fb6d2b486`，附注标签 `v4.24.0`，[GitHub Release](https://github.com/qawse110/dsh-launcher-android/releases/tag/v4.24.0) 已正式发布（非草稿、非预发布、Latest；`publishedAt=2026-12-22T02:47:19Z`）。发布资产 `DshLauncher-v4.24.0.apk` 为 **76,819,093字节**，SHA-256 `93dd78176650bb25767d9a24266d150f651459eecea3f4e741316d70b98d3d49`，与GitHub API asset digest `sha256:93dd78176650bb25767d9a24266d150f651459eecea3f4e741316d70b98d3d49`及独立下载计算一致。官方资产经 `aapt`/`apksigner` 核验为 `versionCode=319`、`versionName=4.24.0`，APK Signature Scheme v2验证通过，证书DN `CN=DshLauncher, O=dsh`、SHA-256 `99974d321ffa5f47c427a6d412e1e47a914fbd2f08133d3dc896ea192fa0fcb0`；嵌入补丁7文件共21,753字节全部与仓库逐字节一致。Release APK工作流 [run 50956564967](https://github.com/qawse110/dsh-launcher-android/actions/runs/50956564967) 成功，同提交CI与Build APK检查也成功。
 
 ## v4.23.0 移动端适配升级与 Android 兼容修复（versionCode 318）
 
