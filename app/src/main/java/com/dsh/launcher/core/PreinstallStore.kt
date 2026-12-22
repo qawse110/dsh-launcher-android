@@ -3,7 +3,7 @@ package com.dsh.launcher.core
 import android.content.Context
 
 /**
- * 首装可选插件的待处理项与结果。独立 prefs，避免与安装通道/控制台开关混在一起。
+ * 首装可选 DSH 插件的待处理项与结果。独立 prefs，避免与安装通道/控制台开关混在一起；Magpie 不再经过首装流程。
  * 所有写入用 commit()，确保进程在下一步安装前被杀也不会丢确认状态。
  */
 object PreinstallStore {
@@ -24,7 +24,7 @@ object PreinstallStore {
 
     /** 失败重试：把上次失败项放回待处理，复用完整装配入口。 */
     fun retryFailed(ctx: Context, failed: Iterable<String>) {
-        setPending(ctx, PreinstallCatalog.normalize(failed))
+        setPending(ctx, failed)
     }
 
     /** 「稍后」= 明确放弃本轮失败项，不再在后续更新中意外自动重试。 */

@@ -14,8 +14,8 @@ android {
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 319
-        versionName = "4.24.0"
+        versionCode = 320
+        versionName = "4.25.0"
     }
 
     buildTypes {
@@ -82,6 +82,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.13")
     testImplementation("androidx.test:core:1.6.1")
 }

@@ -61,13 +61,15 @@ jobs:
         run: |
           NOTES="## DshLauncher ${GITHUB_REF_NAME}
 
+          - Magpie 改为在启动器「设置」按需在线安装与更新：官方更新源优先、GitHub 备用，校验大小与 SHA-256，失败保留旧版；不随 APK 携带二进制，不自动启动，不注册 DSH 插件
+          - Magpie 配置网页按需启动本地服务，仅监听 127.0.0.1；离开配置页清理本轮回环站点的 WebView 数据
           - 自动安装/启动/打开 WebUI 的自适应启动流
           - 悬浮窗双通道（前台服务 + 无障碍）与桌宠模式
           - TTS 播报：系统引擎 / Edge 在线语音（整句增量播报）
           - 插件管理：健康检查、一键重置修复、在线安装
           - 自适应后台功耗策略（PowerGovernor）
 
-          安装前请先卸载旧版（签名密钥于 v4.3.4 首次引入）。"
+          **签名与安装**：自 v4.25.0 起使用新发布签名证书，旧发布证书已废弃；此前签名的 APK 不应作为可信升级来源。请先卸载旧版，再安装本 Release 的 APK。"
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$APK" --clobber

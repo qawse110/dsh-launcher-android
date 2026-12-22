@@ -4,9 +4,9 @@
 内置 Node.js aarch64 运行时与 Termux 工具链，通过官方 npm 包 `@deepseek-ai/dsh` 安装/更新 dsh，
 并在设备本机直接启动 `dsh web`（`http://127.0.0.1:3080`），自带 WebView 界面。
 
-**不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
+**不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.24.0**（versionCode 319）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.25.0**（versionCode 320）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -20,8 +20,10 @@
 - [桌宠模式（兼容 Codex 桌宠）](#桌宠模式兼容-codex-桌宠)
 - [实机验证](#实机验证)
 - [已知限制](#已知限制)
+- [设置中在线安装与更新 Magpie](#设置中在线安装与更新-magpie未发布非-dsh-插件)
 - [文档索引](#文档索引)
 - [发布](#发布)
+
 
 ---
 
@@ -30,7 +32,7 @@
 | 领域 | 能力 |
 |---|---|
 | **运行时** | 内置 Node **24.24.0** aarch64（Termux nodejs-lts 重建、含 `node:sqlite`）+ Termux bash/coreutils/apt；显式配置 CA bundle 供 Node OpenSSL 4 使用 |
-| **安装** | 官方 npm 安装/更新 `@deepseek-ai/dsh` + `dsh plugin` 装配内置插件（非源码克隆）；首次安装前可勾选经验证的在线预装插件，默认不选，选中项从 npm 在线获取而不进入 APK |
+| **安装** | 官方 npm 安装/更新 `@deepseek-ai/dsh` + `dsh plugin` 装配内置插件（非源码克隆）；首次安装前可勾选经验证的在线预装插件（默认不选，在线获取而不进入 APK）；Magpie 不随首装、不写入 APK，改在启动器「设置」主动在线安装与更新 |
 | **启动** | 打开即自动引导（解压→安装→适配→启动 web）；本机 Android 11 arm64 实测首次冷启动约 18–21 秒，就绪自动进 WebUI；启动后再次返回应用秒开 |
 | **启动器 UI** | 状态优先的深色工作台：紧凑品牌页头 + 在线徽标、单一主 CTA、6 张带线性图标的轻量磁贴、实时进度内嵌面板与可读的运行环境健康胶囊 |
 | **界面** | 内嵌 WebView（Chromium）；0.3 的进程级 token 从 `logs/web.log` 提取并用于首次认证换持久 cookie；服务就绪探测接受 HTTP 401；加载时显示品牌连接页，失败显示可重试/返回启动器的错误卡；重试重新换取入口令牌，渲染进程异常可自动重建页面；网页附件/图片输入接入系统文件选择器 |
@@ -99,8 +101,8 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 ./gradlew assembleRelease        # 或 assembleDebug
 ```
 
-- 签名：release 优先用 `signing/release.keystore` 正式签名（**自 v4.3.4 起提交入库以保证跨版本签名稳定**，是绕过部分 ROM 对 debug 签名 app 的 exec 过滤的关键假设）；缺 keystore 时回退 debug 签名（仅本地开发）。
-- 密码：`DSH_KEYSTORE_PASS`（默认 `[REDACTED_SIGNING_CREDENTIAL]`）。
+- 签名：release 使用外部/解密的 `DSH_KEYSTORE_FILE` 与 `DSH_KEYSTORE_PASS`（CI 来自 GitHub Secrets）；源码树不再跟踪 keystore、不提供硬编码密码，也不自动生成或回写签名密钥。缺 keystore 的本地构建仍回退 debug 签名（仅开发）。
+- 正式签名密码只从环境变量 `DSH_KEYSTORE_PASS` 或 GitHub Secrets 读取，仓库不提供默认值；缺少密码的正式签名构建会直接失败。
 - ⚠️ 已知权衡：公开签名密钥意味着任何人都能用相同签名构造"升级"包——该风险（P0-2）与「出库换新钥」决策记录在 [`docs/architecture-optimization-plan.md`](docs/architecture-optimization-plan.md)。
 
 ## 安装与运行
@@ -150,6 +152,39 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## 设置中在线安装与更新 Magpie（未发布，非 DSH 插件）
+
+Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或自动写入内置环境。首装页仍只选择第三方 DSH 插件；旧 prefs 中残留的 `magpie` 待安装 id 由编解码器丢弃。用户在原生「启动器 → 设置」按需从 Magpie 官方更新源在线安装或更新，新装与更新都需要网络。
+
+- **入口与交互**：启动器主屏快捷工具「设置」→ `SettingsActivity`。进入/恢复时后台只检查官方元数据（内存缓存60秒），不下载二进制；显式「检查更新」强制重新获取元数据。未安装显示「未安装 · 可在线安装 vX」及「在线安装 Magpie」；已安装保留「打开配置网页」，若本地可执行 SHA-256/大小与最新版不同则显示「可更新至 vX」和「更新至 vX」；相同显示「已是最新 vX」。下载期间显示进度百分比与 MiB，禁用重复动作；失败保留原版本与打开配置能力并允许重试。检查/限流/离线等错误脱敏，不将原始 URL、查询、响应体或异常文本直接给界面。
+- **官方在线来源**：首选上游官方更新源 `https://usemagpie.ai/api/latest`，读取 `version` 与 `assets.magpie-cli-android-arm64` 的 `url`、`size`、`sha256`（及可选 GitHub `github` 备用 URL）；官方源失败时回退 `https://api.github.com/repos/yetone/magpie/releases/latest` 的稳定 Release、精确资产名、`size` 与 `digest:sha256:…`。拒绝草稿/预发布、非法版本、缺失或不完整摘要、异常大小（上限384MiB）、不受信任的地址；版本/摘要不写死，随官方元数据更新。
+- **下载与校验**：`MagpieInstaller` 使用 OkHttp 对官方资产流式写入内置 Termux `bin/.magpie.download`，声明大小上限与最终长度必须完全等于元数据、SHA-256 必须等于官方摘要（不忽略 `sha256` 字段、不信任 HTTP 长度替代完整校验）。每个网络请求及重定向都经网络安全拦截器验证：只允许 HTTPS 端口443，host 仅 `usemagpie.ai`、`github.com`、`*.githubusercontent.com`；违规立刻中止并清理临时文件。下载完成并设可执行后才替换 `files/termux/usr/bin/magpie`；失败/截断/超长/摘要不符不会触碰已有可执行。默认首选官方站点的 HTTPS 资产；GitHub 备用地址只在首选连接/状态失败时尝试。
+- **保留旧版与已最新短路**：新装在确认校验/执行权限后换入目标；更新先把旧可执行改名为 `.magpie.previous` 再换入新版，失败删除新/半成品并恢复旧版；旧备份残留时先恢复或清理。最终成功删除备份与临时文件。若本地文件大小与 SHA-256 已是官方最新，直接返回并清理陈旧临时文件，不发起二进制下载/不改写。已装状态每次从磁盘文件事实判断，不依赖启动器记忆的版本。
+- **仅按需启动且只绑定回环**：仍只在用户点「打开配置网页」后 `MagpieWebLauncher` 才运行 `magpie web --no-open --addr 127.0.0.1:<临时空闲端口>`；随机 `MAGPIE_WEB_KEY` 只用 SecureRandom、内存与本进程环境，不放命令行/Intent/偏好/日志/报告；存活会话复用同PID。更新不会强杀正在运行的旧 Magpie 进程；界面明确提示重启配置服务/旧进程退出后使用新版，新启动使用磁盘上的新版。
+- **配置页与站点清理边界**：`MagpieConfigActivity` 启用 JavaScript/DOM Storage，禁用文件/内容访问，只允许回环 HTTP URL，失败可重试；离开按本轮回环 origin 清理 Cookie、DOM Storage、历史、表单与缓存。旧 v0.1.7042 实测运行期间 WebView 会把运行时 key 写到应用私有站点 Cookie，因此不声称配置期间仅内存；旧版真实返回后完整 `app_webview` ASCII/UTF-16LE key 命中0，但 LevelDB 日志可暂留非敏感端口串，不声称所有站点字节物理擦除。**本轮未在 v0.1.7063 重做运行时 key 落盘/清理扫描，该隐私结论只属于旧版历史实测，不冒充新版结果。**
+- **最终构建与审计（最终源码，2026-12-22）**：`ANDROID_HOME=D:/android-sdk ./gradlew.bat clean :app:testDebugUnitTest :app:assembleDebug` 在10:54:51Z开始、10:55:38Z结束，**BUILD SUCCESSFUL in 46s**；合并测试XML **167/167**，failures=0、errors=0、skipped=0；其中聚焦 `MagpieOnlineUpdateTest` 13/13、`MagpieWebLogicTest` 6/6、`OptionalEnvironmentTest` 4/4（共23）。覆盖官方feed有效/缺摘要/坏摘要/异常大小/非法版本/不安全URL、GitHub备用元数据、HTTPS443官方主机白名单与仿冒域拒绝、流式新装、更新成功、已最新不读流、摘要/截断/超长失败保留旧版、恢复中断备份、脱敏错误。
+- **最终 APK**：Debug **82,475,079 bytes**，SHA-256 `92345174794493ffd30d8ee87892a668e18164230d33e072a143bfe437dd2bf8`；安装到手机后分区回读哈希一致。`zipfile` 核对1044条目，`assets/optional-tools/` 只剩 [MIT许可证](app/src/main/assets/optional-tools/magpie-LICENSE.txt)（1,063 bytes，与仓库逐字节一致）；**不存在 `.gzpack` 或任何随包 Magpie 二进制**。旧随包 gzip 44,921,376B 已删除；Debug APK 由旧128,534,520B降为82,475,079B（减少46,059,441B）。`git diff --check` 退出0。
+- **官方源实测（运行时选择，不是写死值）**：官方 feed 返回 `version=0.1.7063`；所选 `magpie-cli-android-arm64` `size=107,938,088`、`sha256=4c7f5e6e7f033ae8389c7eac8776eb320a6f6ebdb5231e322b2543a834adf160`；资产首选 `https://usemagpie.ai/files/v0.1.7063/magpie-cli-android-arm64`，官方源同时提供 GitHub 备用地址。当前首选官方站点资产在手机用 `curl -r 0-1023 -L` 实测 HTTP206、1024 bytes。没有在代码/报告记录签名 query。上游 feed 的 `signed` 字段未另外做密码学验签，安装依据为官方 HTTPS来源元数据 + 大小/SHA-256复核。
+- **真机实测 A（最终 APK `923451…2bf8`，保留旧 CLI 的真实在线更新）**：SHARP 803SH／Android 11／arm64。`adb install -r` 后设备APK哈希一致，旧 `files/termux/usr/bin/magpie` 仍是 v0.1.7042（`-rwx--x--x`、107,675,944B、SHA-256 `a30b…001c`）。从原生主界面真实触摸「设置」磁贴，6秒内显示「已安装 · 可更新至 v0.1.7063」及102.9MiB；滚动到真实按钮 bounds `[108,1417][972,1561]` 后触摸中心 `(540,1489)`。进度截图可见正在更新至v0.1.7063、4%（5.0/102.9MiB）并提示完成后校验SHA-256；下载/校验完成后UI显示「已安装 · 已是最新 v0.1.7063」及已通过大小/SHA-256校验。设备文件最终 `-rwx--x--x`、**107,938,088B**、**SHA-256 `4c7f…f160`**，`magpie --version` 输出 **`magpie 0.1.7063`**；`.magpie.download` 与 `.magpie.previous` 均不存在，设备APK回读哈希仍为最终哈希。
+- **新版配置服务实测**：更新成功后真实触摸「打开配置网页」进入 `MagpieConfigActivity`，仅1个 Magpie 进程 PID4608（父进程2759），参数 `magpie web --no-open --addr 127.0.0.1:33427`；运行中 `/proc/4608/exe` 回读 SHA-256 正是新版 `4c7f…f160`，fd对应监听 inode 映射 `127.0.0.1:3425` 与 `127.0.0.1:33427`（均为 `0100007F` 回环 LISTEN）。截图 `online-config-page.png` 实际显示 Magpie「v0.1.7063 更新内容」，关闭更新说明后 `online-config-provider.png` 显示供应商页（搜索供应商、自定义供应商、Kimi Code等真实配置UI）；未输入账号或模型密钥。
+- **真机实测 B（最终 APK，无二进制状态的真实在线新装）**：`force-stop` 后确认无 magpie 进程，`run-as` 移除测试二进制并确认 `No such file`；重启原生界面遇 WebView 后真实返回，重新读取 `MainActivity` 最新节点 bounds `[555,1338][1020,1523]` 并真实触摸中心 `(787,1430)`，确认 resumed=`SettingsActivity`、`未安装 · 可在线安装 v0.1.7063`、设备二进制不存在。真实触摸「在线安装 Magpie」按钮中心 `(540,2007)`（bounds `[108,1956][972,2058]`）；截图见 `未安装 · 正在在线安装…` 与 v0.1.7063 5%（5.5/102.9MiB）。最终UI显示「已在线安装 v0.1.7063，已通过大小与 SHA-256 校验。尚未启动…」。设备文件 `-rwx--x--x`、107,938,088B、`4c7f…f160`、`magpie 0.1.7063`，无临时/备份；进程表无 magpie（不自动启动），`files/plugins` 无 magpie（未注册）。
+- **显式检查更新实测**：新装成功后滚动露出按钮 `[108,1417][972,1561]`，真实触摸中心 `(540,1489)`；界面先显示正在检查官方更新，随后「已安装 · 已是最新 v0.1.7063」。设备二进制 mtime仍19:05、大小/摘要不变，无 `.magpie.download`，无 Magpie 进程。
+- **网络诊断（前一轮非最终 APK）**：最初直连 GitHub 单个 Release 资产时手机连接/读取超时，旧 v0.1.7042 被保留且 `.magpie.download`/`.magpie.previous` 均不存在（失败安全实测）。手机对 GitHub API 与 usemagpie.ai 的 HTTPS 可达，对 github.com 的资产探测超时；随后最终实现改用上游官方 feed 与站点资产并完成 A/B。GitHub 回退路径仅有单测/主机元数据依据，本轮真机未实际走回退成功，不声称其在该手机网络可用。
+- **边界**：已验证最终APK在线安装、在线更新、显式检查更新不重复写、失败保留旧版、新版配置页真实加载与仅回环监听。未验证/未做：Magpie 登录、供应商API Key输入、模型配置保存、实际网关转发；Android 13+保活与完整软键盘流程；v0.1.7063运行时key落盘与退出清理重测。安全整改的 Support 登录与平台/fork回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
+
+## v4.25.0 Magpie 在线安装与更新（versionCode 320）
+
+本版在 v4.24.0 基础上，将可选的内置环境工具 Magpie 从随 APK 携带固定压缩资产改为在启动器「设置」按需在线安装与更新。Magpie 仍是非 DSH 插件：不随首装安装、不自动启动、不修改模型凭据或注册插件。
+
+- **设置页按需在线使用**：主屏「设置」检查官方更新源并显示未安装、可更新、已最新及进度/脱敏错误；未安装可「在线安装 Magpie」，已安装保留「打开配置网页」，可真实更新到解析出的最新版本，也可显式「检查更新」。检查失败不阻断已有配置页；不自动下载、不强制杀运行中的旧服务，界面提示新版本在下次启动生效。
+- **来源与完整性**：不再随包提供 `.gzpack` 或 Magpie 二进制，APK 仅保留 1,063 字节 MIT 许可证；首选 Magpie 官方更新源 `https://usemagpie.ai/api/latest` 的 `magpie-cli-android-arm64` 资产，GitHub 最新 Release 为备用。版本、大小、SHA-256 动态解析；OkHttp 每跳拦截只允许 HTTPS 443 的官方及 GitHub 下载域，流式校验声明大小与摘要，下载到 `.magpie.download`；更新保留 `.magpie.previous`，校验成功并设可执行后才换入，失败恢复旧版并清理临时文件；已最新时不重复读取二进制流。
+- **自动测试与真机验收**：全量 JVM 测试 **167/167**（0失败/错误/跳过），`BUILD SUCCESSFUL in 46s`；最终本地 Debug APK **82,475,079 字节**，SHA-256 `92345174794493ffd30d8ee87892a668e18164230d33e072a143bfe437dd2bf8`，APK内无随包 Magpie 二进制。真机从 v0.1.7042 在线真实更新至 v0.1.7063（107,938,088 字节，SHA-256 `4c7f5e6e7f033ae8389c7eac8776eb320a6f6ebdb5231e322b2543a834adf160`），重启配置服务的新进程运行新版且仅监听回环；移除测试二进制后真实在线新装得到同一校验值，未自动启动；显式检查更新不重写且无临时/备份残留。
+- **边界**：本轮真机成功路径使用官方更新源/站点；该手机网络直连 GitHub 资产曾超时，GitHub 备用路径未在手机实际成功验证。未登录 Magpie、未输入模型密钥或测试真实网关转发；v0.1.7063 运行时 key 落盘/退出清理未重新扫描，旧版历史实测不冒充新版结果。
+- **签名迁移**：本版是轮换发布签名证书后的首个计划发布版本，必须使用 GitHub Secrets 注入的新证书签名；旧发布证书已确认泄露并废弃。此前版本不能作为可信升级来源，请卸载旧版后安装新证书的本版 APK。安全整改中 GitHub Support 工单/平台旧缓存及 fork 回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
+- **正式发布**：待 `v4.25.0` 标签触发 Release APK 工作流后回填正式资产字节数、SHA-256、验签证书与发布时间。
+
+> **历史安全提示**：下方 v4.24.0 及更早由已泄露旧证书签名的资产不可作为可信升级来源，见 [SECURITY.md](SECURITY.md)。
 
 ## v4.24.0 顾问插件移动界面补丁（versionCode 319）
 
@@ -308,6 +343,3 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 
 预编译签名 APK 发布在 [Releases](https://github.com/qawse110/dsh-launcher-android/releases) 页。
 发布流程：推 `v*` tag → GitHub Actions 构建签名 APK 并创建 Release（`release.yml`）。
-
-
-> **安全公告（2026-12-22）：** 发布签名密钥已轮换，旧签名证书与旧私钥永久废弃。新证书指纹与升级注意事项见 [SECURITY.md](SECURITY.md)。旧签名版本不能直接覆盖升级到新证书版本。

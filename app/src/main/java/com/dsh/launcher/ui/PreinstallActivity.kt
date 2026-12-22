@@ -24,8 +24,8 @@ import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.color.DynamicColors
 
 /**
- * 首装前的可选在线插件选择页。
- * 目录与精确版本随 APK 固定；默认全不选，确认才写入 pending，真正联网发生在基础安装之后。
+ * 首装前的可选在线内容选择页：仅 DSH 第三方插件。
+ * Magpie 非插件环境工具已移至启动器设置按需安装，不出现在首装页，也不随首装写入环境。
  */
 class PreinstallActivity : AppCompatActivity() {
     private val selected = linkedSetOf<String>()
@@ -83,21 +83,22 @@ class PreinstallActivity : AppCompatActivity() {
             letterSpacing = 0.06f
         })
         list.addView(TextView(this).apply {
-            text = "选择预装插件"
+            text = "选择预装内容"
             textSize = 28f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Ui.TEXT_PRIMARY)
             setPadding(0, dp(7), 0, 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         list.addView(TextView(this).apply {
-            text = "5 个平台内置组件始终随包安装。下面是运行中的 DSH " + PreinstallCatalog.SOURCE_DSH_VERSION +
-                " 的可选第三方扩展：选中项在安装时从 npm 或 GitHub 获取，不打入 APK。标注实验/开发版的项可能有桌面依赖，请按需选择；不选也可继续。"
+            text = "5 个平台内置组件始终随包安装。下面可按需勾选运行中的 DSH " + PreinstallCatalog.SOURCE_DSH_VERSION +
+                " 的第三方扩展，选中后仅在安装阶段在线获取（npm / GitHub），不打入 APK。默认全部未选，不选也可继续。标注实验/开发版的插件可能有桌面依赖，请按需选择；Magpie 已移至启动器「设置」按需安装。"
             textSize = 13.5f
             setTextColor(Ui.TEXT_SECONDARY)
             setLineSpacing(dp(3).toFloat(), 1f)
             setPadding(0, dp(10), 0, dp(4))
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        list.addView(sectionHeading("第三方 DSH 插件", dp))
         for (item in PreinstallCatalog.plugins) list.addView(buildPluginCard(item, dp))
 
         scroll.addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -207,14 +208,18 @@ class PreinstallActivity : AppCompatActivity() {
         return card
     }
 
+    private fun sectionHeading(title: String, dp: (Int) -> Int): TextView = TextView(this).apply {
+        text = title
+        textSize = 14.5f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Ui.TEXT_PRIMARY)
+        setPadding(0, dp(8), 0, 0)
+    }
+
     private fun refreshFooter(dp: (Int) -> Int) {
         val n = selected.size
-        summary.text = if (n == 0) {
-            "未选择在线插件 · 仅安装 5 个内置组件"
-        } else {
-            "已选 " + n + " 个 · 安装时在线获取（npm / GitHub）"
-        }
-        installBtn.text = if (n == 0) "跳过预装并安装" else "安装并启动（已选 " + n + " 个）"
+        summary.text = if (n == 0) "未选择预装项 · 仅安装 5 个内置组件" else "已选 " + n + " 个插件 · 安装时在线获取（npm / GitHub）"
+        installBtn.text = if (n == 0) "跳过预装并安装" else "安装并启动（已选 " + n + " 项）"
         installBtn.contentDescription = summary.text.toString() + "。" + installBtn.text
     }
 }

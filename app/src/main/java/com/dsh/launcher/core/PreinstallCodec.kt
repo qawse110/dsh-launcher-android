@@ -15,11 +15,15 @@ data class PreinstallResult(val packageName: String, val status: PreinstallStatu
 object PreinstallCodec {
     private const val RESULT_SEP = ";"
 
+    /** 首装可选内容仅为固定 DSH 插件目录；Magpie 已移至启动器设置按需安装，旧 pending 中的环境工具 id 一律丢弃。 */
+    internal fun normalizeIds(ids: Iterable<String>): List<String> =
+        PreinstallCatalog.normalize(ids)
+
     fun encodeIds(ids: Iterable<String>): String =
-        PreinstallCatalog.normalize(ids).joinToString(",")
+        normalizeIds(ids).joinToString(",")
 
     fun decodeIds(raw: String?): List<String> =
-        PreinstallCatalog.normalize((raw ?: "").split(',').filter { it.isNotBlank() })
+        normalizeIds((raw ?: "").split(',').filter { it.isNotBlank() })
 
     fun encodeResults(results: Iterable<PreinstallResult>): String {
         val allowed = PreinstallStatus.entries.associateBy { it.wire }
@@ -35,7 +39,7 @@ object PreinstallCodec {
 
     /** 一轮结束只保留失败项为 pending，成功/已存在的项不得再自动重试。 */
     fun failedIds(results: Iterable<PreinstallResult>): List<String> =
-        PreinstallCatalog.normalize(results.filter { it.status == PreinstallStatus.FAILED }.map { it.packageName })
+        normalizeIds(results.filter { it.status == PreinstallStatus.FAILED }.map { it.packageName })
 
     fun decodeResults(raw: String?): List<PreinstallResult> {
         if (raw.isNullOrBlank()) return emptyList()
@@ -50,6 +54,6 @@ object PreinstallCodec {
             byName[name] = PreinstallResult(name, status)
         }
         // 报告按目录顺序展示，避免持久化顺序影响界面。
-        return PreinstallCatalog.normalize(byName.keys).mapNotNull { byName[it] }
+        return normalizeIds(byName.keys).mapNotNull { byName[it] }
     }
 }

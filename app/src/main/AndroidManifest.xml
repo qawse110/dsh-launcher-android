@@ -47,6 +47,18 @@
             android:label="选择预装插件" />
 
         <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:label="设置" />
+
+        <activity
+            android:name=".ui.MagpieConfigActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:label="Magpie 配置" />
+
+        <activity
             android:name=".ui.WebViewActivity"
             android:exported="true"
             android:launchMode="singleTask"

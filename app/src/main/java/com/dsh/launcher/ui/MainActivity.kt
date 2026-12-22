@@ -693,6 +693,9 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(this@MainActivity, OverlaySettingsActivity::class.java))
             },
             Ui.actionTile(this, R.drawable.ic_ux_guide, "操作指南", "使用与保活") { toggleHelp() },
+            Ui.actionTile(this, R.drawable.ic_ux_settings, "设置", "按需工具与选项") {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            },
             updateTile,
         )
         root.addView(Ui.buttonGrid(this, tiles.map { it.view }, columns = 2, rowSpacingDp = 8, colSpacingDp = 10),
