@@ -57,7 +57,7 @@ object TermuxEnv {
 
 #### P0-2 签名密钥与默认密码入库
 **证据**：`signing/release.keystore` 被 git 跟踪（release.yml 首跑时主动 commit 以保证
-签名稳定）；`app/build.gradle.kts` 含默认密码回退 `"[REDACTED_SIGNING_CREDENTIAL]"`。
+**证据（当前工作区已整改，旧历史仍存在）**：`app/build.gradle.kts` 的默认密码回退已移除，改由环境变量/GitHub Secrets 强制提供；历史提交仍保留旧口令与旧 keystore，不能视为已消除泄露。
 密钥公开 ⇒ 任何人可用相同签名构造恶意"升级"包。
 **方案**：`git rm --cached signing/release.keystore`；CI 完全走 `DSH_KEYSTORE_B64`
 secret 通道；gradle 移除默认密码回退（缺 env 即构建失败）。

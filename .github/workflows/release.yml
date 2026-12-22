@@ -35,31 +35,18 @@ jobs:
           DSH_KEYSTORE_B64: ${{ secrets.DSH_KEYSTORE_B64 }}
           DSH_KEYSTORE_PASS: ${{ secrets.DSH_KEYSTORE_PASS }}
         run: |
-          mkdir -p signing
-          if [ -n "$DSH_KEYSTORE_B64" ]; then
-            echo "using keystore from repo secret"
-            echo "$DSH_KEYSTORE_B64" | base64 -d > signing/release.keystore
-          elif [ -f signing/release.keystore ]; then
-            echo "using committed release keystore"
-          else
-            echo "first run: generating release keystore (will be committed for stable signatures)"
-            keytool -genkeypair -v \
-              -keystore signing/release.keystore \
-              -alias dsh -keyalg RSA -keysize 2048 -validity 5475 \
-              -storepass [REDACTED_SIGNING_CREDENTIAL] -keypass [REDACTED_SIGNING_CREDENTIAL] \
-              -dname "CN=DshLauncher, O=dsh"
-            git config user.name "qawse110"
-            git config user.email "qawse110@users.noreply.github.com"
-            # .gitignore 默认忽略 *.keystore：发布密钥需要入库以保证签名稳定
-            git add -f signing/release.keystore
-            git commit -m "chore(signing): bootstrap release keystore [skip ci]"
-            git push origin "HEAD:main" || echo "WARN: push keystore back failed (future releases will regenerate)"
+          set -euo pipefail
+          if [ -z "${DSH_KEYSTORE_B64:-}" ] || [ -z "${DSH_KEYSTORE_PASS:-}" ]; then
+            echo "::error::Release signing secrets DSH_KEYSTORE_B64 and DSH_KEYSTORE_PASS are required"
+            exit 1
           fi
+          mkdir -p signing
+          echo "$DSH_KEYSTORE_B64" | base64 -d > signing/release.keystore
 
       - name: Build release APK
         env:
           DSH_KEYSTORE_FILE: ${{ github.workspace }}/signing/release.keystore
-          DSH_KEYSTORE_PASS: [REDACTED_SIGNING_CREDENTIAL]
+          DSH_KEYSTORE_PASS: ${{ secrets.DSH_KEYSTORE_PASS }}
         run: chmod +x gradlew && ./gradlew :app:assembleRelease --no-daemon
 
       - name: Rename APK

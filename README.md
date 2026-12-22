@@ -308,3 +308,6 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 
 预编译签名 APK 发布在 [Releases](https://github.com/qawse110/dsh-launcher-android/releases) 页。
 发布流程：推 `v*` tag → GitHub Actions 构建签名 APK 并创建 Release（`release.yml`）。
+
+
+> **安全公告（2026-12-22）：** 发布签名密钥已轮换，旧签名证书与旧私钥永久废弃。新证书指纹与升级注意事项见 [SECURITY.md](SECURITY.md)。旧签名版本不能直接覆盖升级到新证书版本。

@@ -26,12 +26,16 @@ android {
             // 签名（本地可构建）。正式签名是绕过 ColorOS 对 debug 签名 app 的
             // exec 过滤的关键假设验证。
             val ksFile = File(System.getenv("DSH_KEYSTORE_FILE") ?: "release.keystore")
+            val ksPass = System.getenv("DSH_KEYSTORE_PASS").orEmpty()
+            if (ksFile.isFile && ksPass.isBlank()) {
+                throw GradleException("DSH_KEYSTORE_PASS is required when DSH_KEYSTORE_FILE points to a keystore; configure it through environment/GitHub Secrets, never hardcode signing passwords.")
+            }
             if (ksFile.isFile) {
                 signingConfig = signingConfigs.create("release") {
                     storeFile = ksFile
-                    storePassword = System.getenv("DSH_KEYSTORE_PASS") ?: "[REDACTED_SIGNING_CREDENTIAL]"
+                    storePassword = ksPass
                     keyAlias = "dsh"
-                    keyPassword = System.getenv("DSH_KEYSTORE_PASS") ?: "[REDACTED_SIGNING_CREDENTIAL]"
+                    keyPassword = ksPass
                 }
             } else {
                 signingConfig = signingConfigs.getByName("debug")
