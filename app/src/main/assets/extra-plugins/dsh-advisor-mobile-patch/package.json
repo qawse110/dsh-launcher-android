@@ -1,0 +1,31 @@
+{
+  "name": "@dsh-external/dsh-advisor-mobile-patch",
+  "version": "0.1.0",
+  "description": "Scoped narrow-screen layout patch for DSH Advisor 1.2.0 settings and prompt studio.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": "0.3.0-rc.4"
+  }
+}

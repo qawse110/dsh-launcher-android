@@ -42,17 +42,19 @@ class PluginManagerActivity : AppCompatActivity() {
 
     companion object {
         // 内置插件（随 APK 分发；首次 flow 已通过 dsh plugin add 装配）
-        // 与 install-dsh.mjs 的 BUILTIN_PLUGINS 保持一致（4 个）
+        // 与 install-dsh.mjs 的 BUILTIN_PLUGINS 保持一致（5 个）
         val BUNDLED = setOf(
             "dsh-web-mobile", "dsh-net-proxy",
             "dsh-status-bridge",
             "dsh-android-links",
+            "dsh-advisor-mobile-patch",
         )
         val BUNDLED_DESC = mapOf(
             "dsh-web-mobile" to "移动端界面适配：抽屉、手势、键盘、返回与平板兼容（上游 dsh-web-mobile）",
             "dsh-net-proxy" to "为联网工具配置独立代理，适配无法使用系统 VPN 的场景",
             "dsh-status-bridge" to "把 DSH 运行状态显示在悬浮窗与通知中",
             "dsh-android-links" to "将共享存储软链到 dsh home，方便浏览工作区文件",
+            "dsh-advisor-mobile-patch" to "顾问插件移动端界面补丁：修复竖屏设置行挤压、横向溢出并增大触控目标",
         )
         const val PRESET_DIR = "router-preset"
         const val PRESET_DESC = "思维模式路由预设 · router-spec / router-standard"
@@ -507,7 +509,7 @@ class PluginManagerActivity : AppCompatActivity() {
             setPadding(0, dp(12), 0, 0)
         })
         col.addView(TextView(this).apply {
-            text = "自动安装会解压内置 Node、在线获取 DSH、装配四个内置组件并启动服务，全程需联网。完成后这里会显示组件健康状态。"
+            text = "自动安装会解压内置 Node、在线获取 DSH、装配五个内置组件并启动服务，全程需联网。完成后这里会显示组件健康状态。"
             textSize = 13f
             setTextColor(Ui.TEXT_SECONDARY)
             setLineSpacing(dp(3).toFloat(), 1f)

@@ -1,0 +1,4 @@
+# Bundle entry for the launcher-bundled Advisor mobile presentation patch.
+- insert:
+    - id: dsh-advisor-mobile-patch
+      name: '@dsh-external/dsh-advisor-mobile-patch'

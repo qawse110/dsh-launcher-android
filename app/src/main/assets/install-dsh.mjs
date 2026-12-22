@@ -64,18 +64,21 @@ const BUILTIN_PLUGINS = [
   'dsh-net-proxy',
   'dsh-status-bridge',
   'dsh-android-links',
+  'dsh-advisor-mobile-patch',
 ];
 const BUILTIN_NAMES = new Set([
   'dsh-web-mobile',
   'dsh-net-proxy',
   '@dsh-external/dsh-status-bridge',
   '@dsh-external/dsh-android-links',
+  '@dsh-external/dsh-advisor-mobile-patch',
 ]);
 const BUILTIN_IDS = new Set([
   'dsh-web-mobile',
   'net-proxy',
   'dsh-status-bridge',
   'dsh-android-links',
+  'dsh-advisor-mobile-patch',
 ]);
 // 退役插件：不再随包、不再默认装配；保留包名/旧 patch id 仅用于原位升级清理。
 const RETIRED_BUILTINS = [

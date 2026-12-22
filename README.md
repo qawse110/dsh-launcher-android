@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网仅用于 npm 首次安装与后续更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.23.0**（versionCode 318）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.24.0**（versionCode 319）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -74,7 +74,7 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 ## 内置插件
 
 经官方 `dsh plugin --profile web add` 装配到 `files/.dsh/profiles/web`（bundle 层），
-默认只装配 **4 个**平台基础插件，随 dsh 升级自动保持，不被启动器补丁破坏：
+默认装配 **5 个**随包插件（4 个平台基础插件 + 1 个顾问界面补丁），随 dsh 升级自动保持，不被启动器补丁破坏：
 
 | 插件 | 作用 |
 |---|---|
@@ -82,8 +82,11 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 | `dsh-net-proxy` | 网络代理配置 |
 | `dsh-status-bridge` | dsh 运行状态桥接到悬浮窗/通知（本地 HTTP :3190） |
 | `dsh-android-links` | 在 dsh HOME 创建 `sdcard → /storage/emulated/0` 符号链接，让工作区目录浏览器直达 SD 卡（**零 dsh 文件改动**，替代旧源码补丁） |
+| `@dsh-external/dsh-advisor-mobile-patch` | 顾问插件 1.2.0 的窄屏界面补丁：修复设置项单字竖排和横向溢出，优化提示词编辑与触控尺寸（不修改上游源码） |
 
 **移动端适配升级**：旧随包 `dsh-mobile-nav@0.1.9` 是上游改名重构前的快照；现内置官方 npm `dsh-web-mobile@3.4.1`（MIT，明确适配 DSH 0.3.0-rc.4）的运行期文件，来源与完整性见升级验收记录。该包改名后不在 `@dsh-external` 作用域，且宿主/客户端由旧单导航脚本扩展为抽屉手势、键盘/安全区、返回层级和会话删除路由等。原位升级由 `RETIRED_BUILTINS` 先调用官方 `dsh plugin remove` 注销旧 `link:`，确认后清理旧目录，再装配新包，避免双启用或影响用户自装插件。
+
+**顾问移动端补丁（v4.24.0 起内置）**：针对上游 `@yjh051108/dsh-advisor@1.2.0`（提交 `b517dda3c393bbec93aef8780c53d8298124f0d4`）单独制作 [dsh-advisor-mobile-patch](app/src/main/assets/extra-plugins/dsh-advisor-mobile-patch/README.md)。在 360×686 真机实测，上游只让「介入方式」换行，默认顾问模型、默认思考强度、默认提示词三行的说明列被压成 0px，变成单字竖排，行高膨胀至 840/1078/690px，控制组还超出容器 6px。本补丁仅在顾问 DOM 存在且视口 ≤620px 时挂载一份作用域样式，让设置行换行、控制组占整行、取消内联固定宽度并将 select/input/按钮触控高度提升到 44px，不修改上游代码、不接触模型或凭据。目标是上游界面兼容补丁，不替代顾问安装；模型菜单 pane、工具调用行、状态胶囊等需真实模型/会话的界面未在本轮真机验证。在隔离的真实 DSH 0.3.0-rc.4 + 上游顾问 1.2.0 环境中（Headless Edge 360×686、DPR 3），经官方 `dsh plugin add link:` 装入本补丁后实测：三行说明列由 0px 恢复为 311px，根总高由 4032.5px 降到 1848.5px，根 scrollWidth=clientWidth=323px，SELECT/INPUT/提示词操作按钮高度由 32/32/30px 提升到 44px，CDP 真实触摸「新建预设…」成功进入草稿态；移除补丁重启后样式节点消失、全部指标恢复上游原貌。以上为隔离桌面移动视口结果。**真机已补齐验收**：最终 debug 经启动器完整重装配为 5/5 内置插件成功，在 SHARP 803SH／Android 11／arm64 的真实 WebView 360×686/DPR3 上实测根高由 4013.88px 降至 1829.88px、文案列 247/311/311/311/311/311px、`scrollWidth=clientWidth=323`、SELECT/INPUT/提示词操作按钮44px、开关52×32px；真实 ADB 触摸「新建预设…」进入新草稿，随后恢复内置默认且未保存。经手机插件面板真实触摸禁用并干净重启后样式节点消失、指标完全恢复手机基线（根高4013.88px、溢出6px、控件30–32px、开关36×20px）；再次启用后样式自动重挂载并恢复修好布局。测试用顾问开关已关闭。页签/工具的模型相关界面未验证。该补丁随 v4.24.0 正式发布，不包含在已发布的 v4.23.0 正式 APK 中。
 
 **已退役（v4.14.0）**：`dsh-vision`（可选视觉工具，SDK/模型接入不是核心启动必需）、`dsh-super-injector`（运行时注入器；仅用于第三方扩展开发，普通会话不需要）。同时停止提供依赖该 injector 的 `routing-suite` 特殊安装通道；独立的 `router-preset` 思维模式路由预设仍随包保留，在线扩展区仍可通用安装合规的 DSH 插件。若用户曾通过旧特殊通道安装 routing-suite，其扩展不会被静默卸载，但升级后失去随包 injector，需要自行提供上游兼容的构建。
 
@@ -147,6 +150,17 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sharp` / `node-pty` 无 Android 预编译产物 | Proxy stub / 纯 JS shim（import 期顶替） |
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
+
+## v4.24.0 顾问插件移动界面补丁（versionCode 319）
+
+本版在 v4.23.0 基础上为内置顾问插件 `dsh-advisor@1.2.0` 增加独立、可禁用且不修改上游源码的窄屏样式补丁，并让其随启动器第5个内置插件一起装配。
+
+- **仅窄屏修复上游布局**：[dsh-advisor-mobile-patch](app/src/main/assets/extra-plugins/dsh-advisor-mobile-patch/README.md)（`@dsh-external/dsh-advisor-mobile-patch@0.1.0`，MIT）在顾问设置DOM实际渲染且视口≤620px时挂载作用域样式；让设置行与模式控制组换行、取消内联固定/最小宽度，并将SELECT/INPUT及提示词操作按钮提高到44px、开关扩大为52×32px。信息图标仍为20×20px，未修改上游JavaScript、模型、会话或凭据。
+- **真机与隔离双验收**：真实 Android WebView 360×686/DPR3中根高4013.88→1829.88px、三行说明列0→311px、根横向溢出6px消除、控件30–32→44px；真实ADB触摸新建预设进入草稿并恢复默认未保存。经手机插件管理UI禁用后干净重启恢复上游基线，重新启用后自动恢复修补布局。详细实测见[补丁插件说明](app/src/main/assets/extra-plugins/dsh-advisor-mobile-patch/README.md)。
+- **构建与验证**：Node补丁自测7/7；Gradle `testDebugUnitTest assembleDebug assembleRelease` 144/144通过，`BUILD SUCCESSFUL in 2m 29s`；Release候选签名验证通过（certificate DN `CN=DshLauncher, O=dsh`）；内置补丁7文件共21,753 bytes在APK中与仓库逐字节一致。模型菜单pane、真实工具调用行、对话状态胶囊需真实模型/会话，未验证。
+- **本地候选产物**：Debug 82,440,704字节，SHA-256 `ebc92a5c0db143f9df33e2e558fde68b7bbcaa9c04535c2bfb15e4ce39f4e4c5`；Release 76,819,093字节，SHA-256 `0a211f57e447d1ac23453210c0021d056d9fd4efabb820a76dc15a2885848099`。正式发布资产由 `v4.24.0` 标签触发的 Release APK 工作流构建；发布信息见下方回填。
+
+<!-- RELEASE_EVIDENCE -->
 
 ## v4.23.0 移动端适配升级与 Android 兼容修复（versionCode 318）
 

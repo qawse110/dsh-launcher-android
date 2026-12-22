@@ -30,6 +30,11 @@ class SubpageUiModelsTest {
         assertEquals("移动端适配", PluginDisplay.title("@dsh-external/dsh-mobile-nav"))
     }
 
+    @Test fun `advisor presentation patch has a friendly title for both identifiers`() {
+        assertEquals("顾问移动端补丁", PluginDisplay.title("dsh-advisor-mobile-patch"))
+        assertEquals("顾问移动端补丁", PluginDisplay.title("@dsh-external/dsh-advisor-mobile-patch"))
+    }
+
     @Test fun `preinstall packages reuse catalog titles and unknown ids stay visible`() {
         assertEquals("上下文洞察", PluginDisplay.title("dsh-context"))
         assertEquals("联网搜索", PluginDisplay.title("@liustack/modsearch"))

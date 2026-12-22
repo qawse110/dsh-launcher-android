@@ -90,7 +90,7 @@ class PreinstallActivity : AppCompatActivity() {
             setPadding(0, dp(7), 0, 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         list.addView(TextView(this).apply {
-            text = "4 个平台内置组件始终随包安装。下面是运行中的 DSH " + PreinstallCatalog.SOURCE_DSH_VERSION +
+            text = "5 个平台内置组件始终随包安装。下面是运行中的 DSH " + PreinstallCatalog.SOURCE_DSH_VERSION +
                 " 的可选第三方扩展：选中项在安装时从 npm 或 GitHub 获取，不打入 APK。标注实验/开发版的项可能有桌面依赖，请按需选择；不选也可继续。"
             textSize = 13.5f
             setTextColor(Ui.TEXT_SECONDARY)
@@ -210,7 +210,7 @@ class PreinstallActivity : AppCompatActivity() {
     private fun refreshFooter(dp: (Int) -> Int) {
         val n = selected.size
         summary.text = if (n == 0) {
-            "未选择在线插件 · 仅安装 4 个内置组件"
+            "未选择在线插件 · 仅安装 5 个内置组件"
         } else {
             "已选 " + n + " 个 · 安装时在线获取（npm / GitHub）"
         }

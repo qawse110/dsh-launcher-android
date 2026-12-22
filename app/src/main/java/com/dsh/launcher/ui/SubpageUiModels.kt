@@ -18,6 +18,8 @@ object PluginDisplay {
         "dsh-android-links" to "Android 存储桥接",
         "@dsh-external/dsh-android-links" to "Android 存储桥接",
         "dsh-web-mobile" to "移动端适配",
+        "dsh-advisor-mobile-patch" to "顾问移动端补丁",
+        "@dsh-external/dsh-advisor-mobile-patch" to "顾问移动端补丁",
         // 旧标识保留用于升级过渡期的展示；退役装配由 install-dsh 清理。
         "dsh-mobile-nav" to "移动端适配",
         "@dsh-external/dsh-mobile-nav" to "移动端适配",
