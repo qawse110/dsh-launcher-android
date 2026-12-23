@@ -191,6 +191,7 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **主题**：跟随系统浅/深色。Android 12+ 使用系统壁纸动态色；旧系统回退到品牌蓝种子的可读色板。不再让旧 Material 组件伪装成 Miuix，也不通过仅改颜色来冒充迁移。
 - **验证（当前源码，2026-12-22）**：全量 JVM `:app:testDebugUnitTest` 为 27 个测试类、**199/199**，failures=0、errors=0、skipped=0；`:app:testDebugUnitTest :app:assembleDebug` BUILD SUCCESSFUL。Debug APK **92,007,544 bytes**，SHA-256 `d846c8a099676c0341cf54e39a4c84042106cb36f18c8fd38e96caf165b17c56`；`adb install -r` 成功并覆盖安装到 Android 11 arm64 真机。
 - **真机检查**：浅色下主界面自动启动并进入 WebUI，返回后可正常打开设置、控制台、插件管理、悬浮窗/桌宠、宠物创意工坊；控制台执行 `echo` 得到退出码 0；工坊加载 137 个公开条目并渲染预览；悬浮窗样式测试后恢复状态条；深色下主界面、悬浮窗设置与终端渲染正常；终端“更多”菜单弹出 Miuix 选项卡。未执行真实 LLM 模型转发，也没有把工坊条目下载安装作为验收。
+- **正式发布（v4.26.0，versionCode 321）**：发布提交 `51a9e3988887418edd42e99c32293620d44f9874`，附注标签 `v4.26.0`；[GitHub Release](https://github.com/qawse110/dsh-launcher-android/releases/tag/v4.26.0) 已正式发布（非草稿、非预发布；`publishedAt=2026-12-23T07:28:21Z`）。Release APK 工作流 [51275431431](https://github.com/qawse110/dsh-launcher-android/actions/runs/51275431431) 成功，主分支 CI 与 Build APK 也均成功。官方资产 `DshLauncher-v4.26.0.apk` 为 **83,670,001 字节**，SHA-256 `e34b25088e2507c11918f4fc370d127a2344048372dcd2e7dda932e5629b65ac`，与 GitHub API asset digest 及独立下载计算一致。`aapt` 核验 `versionCode=321`、`versionName=4.26.0`；`apksigner` 验证 APK Signature Scheme v2 通过，唯一签名证书 DN `CN=DshLauncher, O=dsh`，证书 SHA-256 `ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3`，与此前轮换证书一致。此处正式资产为 CI Release 签名包，与上述本地 Debug 验收包的大小、哈希和签名不同。
 
 ## v4.25.0 Magpie 在线安装与更新（versionCode 320）
 
