@@ -27,6 +27,8 @@ import com.dsh.launcher.overlay.*
 import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
+import com.dsh.launcher.pet.dshgo.DshGoPetStore
+import com.dsh.launcher.pet.dshgo.DshGoPetView
 import com.dsh.launcher.R
 
 /**
@@ -79,6 +81,11 @@ class BridgeOverlayManager(
 
     // 桌宠模式
     private var petView: PetOverlayView? = null
+    private var nativePetView: DshGoPetView? = null
+    /** 原生/Codex 请求键：id + 尺寸 + 原生安装时间，安装完新版立刻重建。 */
+    private var petRequestKey: String? = null
+    private var nativeBodyDp: Int = 0
+    private var nativeDragActive = false
     private var petLoadedId: String? = null
     private var petName: String = ""
     private var petReplies: List<String> = emptyList()
@@ -386,46 +393,75 @@ class BridgeOverlayManager(
         if (bp.dismissed()) return
         val wantedId = bp.petId()
         val wantedHeight = bp.petHeightDp()
+        val nativeBody = DshGoPetStore.bodyHeightDpForSize(bp.petSize())
+        val nativePet = DshGoPetStore.findByOverlayId(context, wantedId)
+        val reqKey = wantedId + "|" + wantedHeight + "|" + nativeBody + "|" + (nativePet != null) + "|" + (nativePet?.meta?.installedAt ?: 0L)
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
-                if (petLoadedId == wantedId && petSized.heightDp == wantedHeight) {
+                if (petRequestKey == reqKey) {
                     updatePet(status, text, event)
                     return
                 }
-                // 设置页更换了桌宠或桌宠大小：重建当前桌宠窗口
+                // 设置页更换了桌宠、大小或重新安装了当前宠物包：重建窗口
                 resetViews()
             } else {
                 resetViews()
             }
         }
-        if (petSized.atlas == null || petLoadedId != wantedId || petSized.heightDp != wantedHeight) {
-            val pets = CodexPetStore.scanPets(context)
-            val pet = pets.firstOrNull { it.id == wantedId }
-                ?: pets.firstOrNull()
-                ?: CodexPetStore.defaultPet()
-            petName = pet.displayName
-            petReplies = pet.replies
-            val loaded = SizedAtlas(CodexPetStore.openAtlas(context, pet, wantedHeight), wantedHeight)
-            petSized = if (loaded.valid) loaded else {
-                // 用户包加载失败时回退内置默认（petLoadedId 保持默认，后续轮询可自愈）；
-                // 默认图集缓存，避免每轮重新解码
-                if (!defaultSized.valid || defaultSized.heightDp != wantedHeight) {
-                    defaultSized = SizedAtlas(
-                        CodexPetStore.openAtlas(context, CodexPetStore.defaultPet(), wantedHeight),
-                        wantedHeight
-                    )
+        builtStyle = "pet"
+        val petToAdd: View
+        val petW: Int
+        val petH: Int
+        if (nativePet != null) {
+            petView?.stop()
+            petView = null
+            val view = DshGoPetView(context, nativePet, nativeBody)
+            nativePetView = view
+            petLoadedId = wantedId
+            nativeBodyDp = nativeBody
+            petSized = SizedAtlas(null, wantedHeight)
+            petName = nativePet.displayName
+            petReplies = listOf(
+                "你好呀，我是" + petName + "！",
+                "主人，我在呢～",
+                "要不要点气泡打开 dsh Web 看看？",
+                "今天也要加油哦！",
+            )
+            petW = view.metrics.widthPx
+            petH = view.metrics.heightPx
+            petToAdd = view
+        } else {
+            nativePetView?.stop()
+            nativePetView = null
+            nativeBodyDp = 0
+            if (petSized.atlas == null || petLoadedId != wantedId || petSized.heightDp != wantedHeight) {
+                val pets = CodexPetStore.scanPets(context)
+                val pet = pets.firstOrNull { it.id == wantedId }
+                    ?: pets.firstOrNull()
+                    ?: CodexPetStore.defaultPet()
+                petName = pet.displayName
+                petReplies = pet.replies
+                val loaded = SizedAtlas(CodexPetStore.openAtlas(context, pet, wantedHeight), wantedHeight)
+                petSized = if (loaded.valid) loaded else {
+                    // 用户包加载失败时回退内置默认；默认图集按高度缓存，避免每轮重新解码。
+                    if (!defaultSized.valid || defaultSized.heightDp != wantedHeight) {
+                        defaultSized = SizedAtlas(
+                            CodexPetStore.openAtlas(context, CodexPetStore.defaultPet(), wantedHeight),
+                            wantedHeight
+                        )
+                    }
+                    defaultSized
                 }
-                defaultSized
+                // 请求键来自偏好而不是实际回退到的默认宠物：缺失的用户包不会导致每轮重建窗口。
+                petLoadedId = wantedId
             }
-            petLoadedId = if (petSized.valid) pet.id else null
+            val atlas = petSized.atlas ?: return
+            petH = dp(wantedHeight)
+            petW = if (atlas.cellH > 0) (petH * atlas.cellW / atlas.cellH.toFloat()).toInt() else petH
+            val pet = PetOverlayView(context, atlas)
+            petView = pet
+            petToAdd = pet
         }
-        val atlas = petSized.atlas ?: return
-        builtStyle = "pet" // 位置键按本窗口的实际样式选取（S1）
-
-        val petH = dp(wantedHeight)
-        val petW = if (atlas.cellH > 0) (petH * atlas.cellW / atlas.cellH.toFloat()).toInt() else petH
-        val pet = PetOverlayView(context, atlas)
-        petView = pet
         petBubble = TextView(context).apply {
             textSize = 12f
             setTextColor(0xFFF2F5FA.toInt())
@@ -445,7 +481,7 @@ class BridgeOverlayManager(
             contentDescription = "dsh 桌宠：单击互动，双击展开完整回复，快速连点 5 次它会跳起来吐槽；拖动可扔进底部垃圾桶关闭，长按切回状态条"
             if (Build.VERSION.SDK_INT >= 21) elevation = dp(6).toFloat()
             // 宠物窗只包精灵本体；气泡在独立窗口，空白区域触摸自然透传给下层应用
-            addView(pet, LinearLayout.LayoutParams(petW, petH))
+            addView(petToAdd, LinearLayout.LayoutParams(petW, petH))
             setOnTouchListener(overlayTouchListener)
         }
         overlayParams = WindowManager.LayoutParams(
@@ -462,10 +498,13 @@ class BridgeOverlayManager(
         }
         val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
         if (!added) { resetViews(); return }
+        petRequestKey = reqKey
         updatePet(status, text, event)
     }
 
     private fun updatePet(status: String, text: String, event: String?) {
+        // DSH-Go 原生包直接消费每次轮询信号；Codex 行号稳定窗口只作用于旧图集播放器。
+        nativePetView?.onAgentSignal(status, event)
         // 动作稳定窗口：同目标行连续 ≥2 次轮询才切换，避免状态抖动引发频繁变动作
         // （靠边走回待机中不作状态行切换，保持行走动画）
         val target = PetOverlayView.actionRowFor(status, event)
@@ -643,9 +682,10 @@ class BridgeOverlayManager(
      *  双击 → 挥手 + 气泡展开最近完整回复；
      *  其余（单击 / 3~4 击未达阈值）→ 随机台词短气泡。
      *  爆发期间不提前分发台词，计数不会被双击清零——快速连点 5 次稳定可触发。 */
-    private fun showTapFeedback() {
+    private fun showTapFeedback(x: Float, y: Float) {
         lastInteractAt = SystemClock.uptimeMillis() // 互动动作保护窗：轮询不抢占挥手/跳跃动画
-        petView?.play(PetOverlayView.ROW_WAVING)
+        if (nativePetView != null) nativePetView?.handleTap(x, y)
+        else petView?.play(PetOverlayView.ROW_WAVING)
         burstCount++
         burstDispatch?.let { handler.removeCallbacks(it) }
         val r = Runnable {
@@ -661,7 +701,8 @@ class BridgeOverlayManager(
     /** 按一次连点爆发的总点击数分发互动结果。 */
     private fun dispatchTapBurst(n: Int) {
         if (n >= annoyTapCount) {
-            petView?.play(PetOverlayView.ROW_JUMPING)
+            if (nativePetView != null) nativePetView?.onRandomReaction("tickle")
+            else petView?.play(PetOverlayView.ROW_JUMPING)
             postTransient("主人别戳啦～", 2, 0.6f, 3500L)
             // 互动台词：排队接续即可（APPEND）。旧默认参数是 FLUSH，会把排队中的
             // 正文整队清掉——用户戳一下桌宠，正在朗读的回答就再也不续播了（S4'）。
@@ -796,7 +837,7 @@ class BridgeOverlayManager(
     private fun maybeIdleAct() {
         if (falling || walking) return
         if (lastStatus != "idle") return
-        if (petView == null) return
+        if (petView == null || nativePetView != null) return
         // 只做挥手：一次性动作自动落地，且不干扰后续「完成」跳跃庆祝
         lastInteractAt = SystemClock.uptimeMillis()
         petView?.play(PetOverlayView.ROW_WAVING)
@@ -837,6 +878,11 @@ class BridgeOverlayManager(
         completionClearRunnable?.let { handler.removeCallbacks(it) }
         completionClearRunnable = null
         petView?.stop()
+        nativePetView?.stop()
+        nativePetView = null
+        petRequestKey = null
+        nativeBodyDp = 0
+        nativeDragActive = false
         petSpeaker.resetTransientState()
         pendingRow = -1
         pendingRowCount = 0
@@ -956,6 +1002,8 @@ class BridgeOverlayManager(
                 stopWalk()
                 moveSamples.clear()
                 downOnPet = isTapOnPet(event.x, event.y)
+                nativeDragActive = false
+                if (downOnPet && nativePetView != null) nativePetView?.onUserTouchDown(event.x, event.y)
                 dragStartX = p.x
                 dragStartY = p.y
                 dragStartTouchX = event.rawX
@@ -969,6 +1017,10 @@ class BridgeOverlayManager(
                 val dy = event.rawY - dragStartTouchY
                 if (!dragMoved && (Math.abs(dx) > dragSlop || Math.abs(dy) > dragSlop)) {
                     dragMoved = true
+                    if (nativePetView != null) {
+                        nativeDragActive = true
+                        nativePetView?.onDragStart()
+                    }
                     view.alpha = DRAG_ALPHA
                     showTrash() // 开始拖动：屏幕底部出现垃圾桶
                 }
@@ -1000,6 +1052,10 @@ class BridgeOverlayManager(
             }
             MotionEvent.ACTION_UP -> {
                 stopFall()
+                if (nativeDragActive) {
+                    nativeDragActive = false
+                    nativePetView?.onDragEnd()
+                }
                 // 需在垃圾桶上悬停 ≥350ms 才算确认关闭（快速甩过/路过不触发）
                 val dropped = dragHoveringLongEnough()
                 hideTrash()
@@ -1008,7 +1064,7 @@ class BridgeOverlayManager(
                     if (SystemClock.uptimeMillis() - downAt >= longPressToggleMs) {
                         toggleStyle()
                     } else if (downOnPet) {
-                        showTapFeedback()
+                        showTapFeedback(event.x, event.y)
                     } else if ((builtStyle ?: bp.overlayStyle()) != "pet") {
                         openWeb() // 状态条整条可点击打开 Web
                     }
@@ -1024,6 +1080,10 @@ class BridgeOverlayManager(
             }
             MotionEvent.ACTION_CANCEL -> {
                 // 系统打断触摸：撤销本次位移回到按下前，清掉垃圾桶与半透明反馈。
+                if (nativeDragActive) {
+                    nativeDragActive = false
+                    nativePetView?.onDragEnd()
+                }
                 hideTrash()
                 view.alpha = 1f
                 if (dragMoved) {
@@ -1065,7 +1125,7 @@ class BridgeOverlayManager(
                 bp.setPetHome(target.x, target.y)
                 // 立即持久化最终停靠点；视觉上仍从松手位置走过去，进程中途被杀也不会留下半路坐标。
                 bp.savePetPosition(target.x, target.y)
-                petView?.play(PetOverlayView.ROW_IDLE)
+                petVisualIdle()
                 postTransient("我在这里歇会儿～", 2, 0.6f, 3000L)
                 walkHome(p)
                 view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -1073,7 +1133,7 @@ class BridgeOverlayManager(
                 savePosition(p)
                 if (bp.petFall()) {
                     bp.setPetHome(p.x, p.y)
-                    petView?.play(PetOverlayView.ROW_IDLE)
+                    petVisualIdle()
                     postTransient("我在这里歇会儿～", 2, 0.6f, 3000L)
                 }
             }
@@ -1113,7 +1173,7 @@ class BridgeOverlayManager(
         p.x = target.x
         p.y = target.y
         windows.update(view, p)
-        if (style == "pet") petView?.play(PetOverlayView.ROW_IDLE)
+        if (style == "pet") petVisualIdle()
         syncBubbleWindow()
     }
 
@@ -1184,11 +1244,12 @@ class BridgeOverlayManager(
                 fallVy = -fallVy * 0.38f
                 fallVx *= 0.7f
                 fallBounces++
-                petView?.play(PetOverlayView.ROW_JUMPING)
+                if (nativePetView != null) nativePetView?.onRandomReaction("tickle")
+                else petView?.play(PetOverlayView.ROW_JUMPING)
             } else {
                 falling = false
                 handler.removeCallbacks(fallTicker)
-                petView?.play(PetOverlayView.ROW_IDLE)
+                petVisualIdle()
                 walkHome(p) // 落地后自动走回停靠位（家）
                 return
             }
@@ -1249,10 +1310,12 @@ class BridgeOverlayManager(
         when {
             dx > 4 -> {
                 petView?.play(PetOverlayView.ROW_RUNNING_RIGHT)
+                nativePetView?.onTransport(dx.toFloat())
                 nx = p.x + 4f
             }
             dx < -4 -> {
                 petView?.play(PetOverlayView.ROW_RUNNING_LEFT)
+                nativePetView?.onTransport(dx.toFloat())
                 nx = p.x - 4f
             }
             else -> {
@@ -1278,7 +1341,8 @@ class BridgeOverlayManager(
             walking = false
             handler.removeCallbacks(walkTicker)
             pendingRow = -1
-            petView?.play(PetOverlayView.ROW_IDLE)
+            nativePetView?.onTransportEnd()
+            petVisualIdle()
             savePosition(p)
             return
         }
@@ -1291,7 +1355,13 @@ class BridgeOverlayManager(
     }
 
     /** 触点是否落在桌宠本体上（相对悬浮窗根视图坐标）。 */
+    private fun petVisualIdle() {
+        petView?.play(PetOverlayView.ROW_IDLE)
+        nativePetView?.onClearReaction()
+    }
+
     private fun isTapOnPet(x: Float, y: Float): Boolean {
+        nativePetView?.let { return it.hitTest(x, y) }
         val pet = petView ?: return false
         return pet.left <= x && x <= pet.right && pet.top <= y && y <= pet.bottom
     }

@@ -21,12 +21,17 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.google.android.material.color.DynamicColors
 import com.dsh.launcher.core.*
 import com.dsh.launcher.overlay.*
 import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
+import com.dsh.launcher.ui.miuix.components.WebViewMiuixScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.dsh.launcher.R
 
 /**
@@ -39,6 +44,7 @@ class WebViewActivity : AppCompatActivity() {
     private lateinit var errorView: LinearLayout
     /** 主框架失败后阻止随后的 onPageFinished 把错误卡重新隐藏。 */
     private var mainFrameFailed = false
+    private var webUi by mutableStateOf(WebViewUiState())
 
     /** codex://new?prompt=... 等 deep link 带入的指令，页面就绪后自动填入输入框。 */
     private var pendingPrompt: String? = null
@@ -178,6 +184,7 @@ class WebViewActivity : AppCompatActivity() {
             mainFrameFailed = false
             errorView.visibility = View.GONE
             webView.visibility = View.VISIBLE
+            webUi = WebViewUiState(loadingVisible = true, errorVisible = false, progressVisible = true, progress = 0)
             loadingView.animate().cancel()
             loadingView.alpha = 1f
             loadingView.visibility = View.VISIBLE
@@ -185,6 +192,7 @@ class WebViewActivity : AppCompatActivity() {
         }
         fun hideLoading() {
             if (loadingView.visibility != View.VISIBLE) return
+            webUi = webUi.copy(loadingVisible = false)
             loadingView.animate().cancel()
             loadingView.animate().alpha(0f).setDuration(180L).withEndAction {
                 loadingView.visibility = View.GONE
@@ -193,6 +201,7 @@ class WebViewActivity : AppCompatActivity() {
         }
         fun showLoadError() {
             mainFrameFailed = true
+            webUi = webUi.copy(loadingVisible = false, errorVisible = true, progressVisible = false)
             loadingView.animate().cancel()
             loadingView.alpha = 1f
             loadingView.visibility = View.GONE
@@ -208,6 +217,19 @@ class WebViewActivity : AppCompatActivity() {
         }
 
         setContentView(root)
+
+        setMiuixContent {
+            WebViewMiuixScreen(
+                webView = webView,
+                state = webUi,
+                onRetry = {
+                    mainFrameFailed = false
+                    webUi = WebViewUiState()
+                    webView.loadUrl(DshFlow.webEntryUrl(this@WebViewActivity))
+                },
+                onBack = { finish() },
+            )
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -233,6 +255,7 @@ class WebViewActivity : AppCompatActivity() {
                         showLoadError()
                     } else {
                         progressBar.visibility = View.GONE
+                        webUi = webUi.copy(progressVisible = false)
                         hideLoading()
                         maybeInjectPrompt()
                         injectComposerLayoutFix()
@@ -274,7 +297,7 @@ class WebViewActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (!mainFrameFailed) progressBar.progress = newProgress
+                if (!mainFrameFailed) { progressBar.progress = newProgress; webUi = webUi.copy(progress = newProgress, progressVisible = true) }
             }
 
             /** 把 WebUI 的附件/图片等文件输入接到系统选择器；支持单选、多选与取消。 */
@@ -426,10 +449,10 @@ class WebViewActivity : AppCompatActivity() {
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent?) {
+    override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         // singleTask 复用实例：再次点 codex:// 链接时更新待注入指令
-        intent?.data?.getQueryParameter("prompt")?.let {
+        intent.data?.getQueryParameter("prompt")?.let {
             pendingPrompt = it
             promptInjected = false
             maybeInjectPrompt()

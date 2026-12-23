@@ -20,6 +20,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.google.android.material.color.DynamicColors
 import java.io.File
 import kotlin.concurrent.thread
@@ -28,6 +31,8 @@ import com.dsh.launcher.overlay.*
 import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
+import com.dsh.launcher.ui.miuix.components.MiuixConsoleScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.dsh.launcher.R
 
 /**
@@ -54,6 +59,8 @@ class ConsoleActivity : AppCompatActivity() {
         }
     }
     private val sb = StringBuilder()
+    private var consoleUi by mutableStateOf(ConsoleUiState())
+    private var consoleInput by mutableStateOf("")
 
     companion object {
         /** 控制台自身 prefs：一次性安装 tag（dsh_install_tag=next）等。 */
@@ -68,7 +75,33 @@ class ConsoleActivity : AppCompatActivity() {
         Ui.applyDynamicColors(this)
         AppLog.init(this)
         loadHistory()
-        setContentView(buildUi())
+        setMiuixContent {
+            MiuixConsoleScreen(
+                state = consoleUi,
+                input = consoleInput,
+                onInputChange = { consoleInput = it },
+                onBack = { finish() },
+                onQuickStart = { runDshFlow(startOnly = true) },
+                onRestart = { confirmRestartDsh() },
+                onStop = { confirmStopDsh() },
+                onCheckService = { checkServiceStatus() },
+                onToggleAdvanced = { consoleUi = consoleUi.copy(advanced = !consoleUi.advanced) },
+                onCopy = { copyOutput() },
+                onClear = { clearOutput() },
+                onRun = { execInput() },
+                onPrevHistory = { historyPrev() },
+                onNextHistory = { historyNext() },
+                onNodeVersion = { runNodeCmd() },
+                onTerminal = { openTerminalFromConsole() },
+                onPlugins = { startActivity(Intent(this@ConsoleActivity, PluginManagerActivity::class.java)) },
+                onCheckUpdate = { startUpdateCheck(true) },
+                onCheckUpdateNext = { startUpdateCheckNext(true) },
+                onClearHistory = { confirmClearHistory() },
+                onExit = { finish() },
+                onDismissConfirm = { consoleUi = consoleUi.copy(confirm = null) },
+                onAcceptConfirm = { acceptConsoleConfirm() },
+            )
+        }
         restoreDraft()
         appendLine("== 内置命令控制台（基于 ProcessBuilder）==")
         handleIntentExtras()
@@ -279,7 +312,7 @@ class ConsoleActivity : AppCompatActivity() {
 
     private fun clearOutput() {
         sb.setLength(0)
-        output.text = ""
+        consoleUi = consoleUi.copy(output = "")
         android.widget.Toast.makeText(this, "已清屏（日志文件未删除）", android.widget.Toast.LENGTH_SHORT).show()
     }
 
@@ -294,33 +327,63 @@ class ConsoleActivity : AppCompatActivity() {
     }
 
     private fun confirmRestartDsh() {
-        AlertDialog.Builder(this)
-            .setTitle("重启本地服务？")
-            .setMessage("正在运行的任务会被中断，服务重启后需要重新进入工作台。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("重启") { _, _ ->
+        consoleUi = consoleUi.copy(confirm = ConsoleConfirmUi(
+            ConsoleConfirmKind.RESTART, "重启本地服务？", "正在运行的任务会被中断，服务重启后需要重新进入工作台。", "重启",
+        ))
+    }
+
+    private fun confirmStopDsh() {
+        consoleUi = consoleUi.copy(confirm = ConsoleConfirmUi(
+            ConsoleConfirmKind.STOP, "停止本地服务？", "正在运行的任务会被中断。本地文件和会话记录仍会保留。", "停止服务",
+        ))
+    }
+
+    private fun acceptConsoleConfirm() {
+        val request = consoleUi.confirm ?: return
+        consoleUi = consoleUi.copy(confirm = null)
+        when (request.kind) {
+            ConsoleConfirmKind.RESTART -> {
                 appendLine(">> 重启 dsh 服务…")
                 thread {
                     DshFlow.killAllNode(this@ConsoleActivity) { l -> runOnUiThread { appendLine(l) } }
                     Thread.sleep(1200)
                     runOnUiThread { runDshFlow(startOnly = true) }
                 }
-            }.show()
-    }
-
-    private fun confirmStopDsh() {
-        AlertDialog.Builder(this)
-            .setTitle("停止本地服务？")
-            .setMessage("正在运行的任务会被中断。本地文件和会话记录仍会保留。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("停止服务") { _, _ ->
+            }
+            ConsoleConfirmKind.STOP -> {
                 appendLine(">> 停止 dsh 相关进程…")
                 thread {
                     DshFlow.killAllNode(this@ConsoleActivity) { l -> runOnUiThread { appendLine(l) } }
                     BuildKeepAliveService.markStopped(this@ConsoleActivity)
                     runOnUiThread { appendLine("✓ 已停止。可用「启动服务」重新拉起") }
                 }
-            }.show()
+            }
+            ConsoleConfirmKind.CLEAR_HISTORY -> {
+                cmdHistory.clear()
+                histCursor = -1
+                consolePrefs().edit().remove(KEY_HISTORY).apply()
+                android.widget.Toast.makeText(this, "已清空命令历史", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openTerminalFromConsole() {
+        thread {
+            if (!TermuxRuntime.isReady(this@ConsoleActivity)) {
+                appendLine(">> 准备内置 Termux 环境（首次约 10~60 秒）…")
+                try {
+                    TermuxRuntime.ensureExtracted(this@ConsoleActivity) { msg -> appendLine(msg) }
+                    TermuxRuntime.ensureHarnessTools(this@ConsoleActivity) { msg -> appendLine(msg) }
+                    appendLine(">> 打开终端…")
+                } catch (t: Throwable) {
+                    appendLine("✗ Termux 准备失败：" + t.message + "，将回退系统 sh")
+                    android.util.Log.e("Console", "termux ensure failed", t)
+                }
+            } else {
+                TermuxRuntime.ensureHarnessTools(this@ConsoleActivity) { msg -> appendLine(msg) }
+            }
+            runOnUiThread { startActivity(Intent(this@ConsoleActivity, TerminalActivity::class.java)) }
+        }
     }
 
     private fun refreshServicePill() {
@@ -328,11 +391,7 @@ class ConsoleActivity : AppCompatActivity() {
             val up = runCatching { DshFlow.isWebUp(this) }.getOrDefault(false)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                val color = if (up) Ui.SUCCESS else Ui.TEXT_SECONDARY
-                servicePill.text = if (up) "dsh 运行中" else "dsh 已停止"
-                servicePill.setTextColor(color)
-                servicePill.background = Ui.rounded(this, Ui.withAlpha(color, 0x1F), 11, Ui.withAlpha(color, 0x55))
-                servicePill.contentDescription = if (up) "本地 dsh 服务运行中" else "本地 dsh 服务已停止"
+                consoleUi = consoleUi.copy(serviceUp = up)
             }
         }
     }
@@ -359,16 +418,11 @@ class ConsoleActivity : AppCompatActivity() {
 
     private fun restoreDraft() {
         val draft = consolePrefs().getString(KEY_DRAFT, "") ?: ""
-        if (draft.isNotEmpty()) {
-            input.setText(draft)
-            input.setSelection(draft.length)
-        }
+        if (draft.isNotEmpty()) consoleInput = draft
     }
 
     override fun onPause() {
-        if (::input.isInitialized) {
-            consolePrefs().edit().putString(KEY_DRAFT, input.text.toString()).apply()
-        }
+        consolePrefs().edit().putString(KEY_DRAFT, consoleInput).apply()
         super.onPause()
     }
 
@@ -377,23 +431,15 @@ class ConsoleActivity : AppCompatActivity() {
             android.widget.Toast.makeText(this, "还没有可清空的命令历史", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("清空命令历史？")
-            .setMessage("将删除保存在本机的全部已执行命令记录，不影响当前输出、设置或草稿。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("清空") { _, _ ->
-                cmdHistory.clear()
-                histCursor = -1
-                consolePrefs().edit().remove(KEY_HISTORY).apply()
-                android.widget.Toast.makeText(this, "已清空命令历史", android.widget.Toast.LENGTH_SHORT).show()
-            }.show()
+        consoleUi = consoleUi.copy(confirm = ConsoleConfirmUi(
+            ConsoleConfirmKind.CLEAR_HISTORY, "清空命令历史？", "将删除保存在本机的全部已执行命令记录，不影响当前输出、设置或草稿。", "清空",
+        ))
     }
 
     private fun historyPrev() {
         if (cmdHistory.isEmpty()) return
         histCursor = if (histCursor == -1) cmdHistory.lastIndex else (histCursor - 1).coerceAtLeast(0)
-        input.setText(cmdHistory[histCursor])
-        input.setSelection(input.text.length)
+        consoleInput = cmdHistory[histCursor]
     }
 
     private fun historyNext() {
@@ -401,15 +447,14 @@ class ConsoleActivity : AppCompatActivity() {
         histCursor++
         if (histCursor >= cmdHistory.size) {
             histCursor = -1
-            input.setText("")
+            consoleInput = ""
             return
         }
-        input.setText(cmdHistory[histCursor])
-        input.setSelection(input.text.length)
+        consoleInput = cmdHistory[histCursor]
     }
 
     private fun execInput() {
-        val cmd = input.text.toString().trim()
+        val cmd = consoleInput.trim()
         if (cmd.isNotEmpty()) {
             appendLine("$ $cmd")
             val previous = cmdHistory.toList()
@@ -420,7 +465,7 @@ class ConsoleActivity : AppCompatActivity() {
                 persistHistory()
             }
             histCursor = -1
-            input.setText("")
+            consoleInput = ""
             runCommand(cmd)
         }
     }
@@ -544,37 +589,22 @@ class ConsoleActivity : AppCompatActivity() {
 
 
     private fun setState(s: String) {
-        runOnUiThread {
-            if (isFinishing || isDestroyed || !::stateView.isInitialized) return@runOnUiThread
-            stateView.text = s
-            val color = when {
-                s.contains("出错") || s.contains("失败") -> Ui.DANGER
-                s.contains("运行中") || s.contains("完成") -> Ui.SUCCESS
-                s.contains("安装") || s.contains("启动") || s.contains("更新") || s.contains("准备") || s.contains("检查") -> Ui.BRAND
-                else -> Ui.TEXT_SECONDARY
-            }
-            stateView.setTextColor(color)
-            stateView.background = Ui.rounded(this, Ui.withAlpha(color, 0x1F), 11, Ui.withAlpha(color, 0x55))
-            stateView.contentDescription = "命令状态：" + s
+        val tone = when {
+            s.contains("出错") || s.contains("失败") -> ConsoleTone.ERROR
+            s.contains("运行中") || s.contains("完成") -> ConsoleTone.SUCCESS
+            s.contains("安装") || s.contains("启动") || s.contains("更新") || s.contains("准备") || s.contains("检查") -> ConsoleTone.ACCENT
+            else -> ConsoleTone.MUTED
         }
+        runOnUiThread { if (!isFinishing && !isDestroyed) consoleUi = consoleUi.copy(stateText = s, stateTone = tone) }
     }
 
     private fun appendLine(line: String) {
         val display = if (line.length > 200) line.take(197) + "…" else line
         runOnUiThread {
-            if (isFinishing || isDestroyed || !::outputScroll.isInitialized || !::output.isInitialized) return@runOnUiThread
-            val child = outputScroll.getChildAt(0)
-            val maxScroll = if (child != null) maxOf(0, child.height - outputScroll.height) else 0
-            // 只有追加前视图已在底部附近才跟随滚动；用户向上读旧日志时保持位置。
-            val follow = ConsoleScrollModel.shouldFollow(maxScroll, outputScroll.scrollY, dp(32))
+            if (isFinishing || isDestroyed) return@runOnUiThread
             sb.append(display).append("\n")
             if (sb.length > 240_000) sb.delete(0, sb.length - 120_000)
-            output.text = sb.toString()
-            if (follow) outputScroll.post {
-                if (!isFinishing && !isDestroyed && ::outputScroll.isInitialized) {
-                    outputScroll.fullScroll(View.FOCUS_DOWN)
-                }
-            }
+            consoleUi = consoleUi.copy(output = sb.toString())
         }
     }
 

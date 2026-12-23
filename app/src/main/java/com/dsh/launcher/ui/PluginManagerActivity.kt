@@ -13,6 +13,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.google.android.material.color.DynamicColors
 import org.json.JSONObject
 import java.io.File
@@ -85,6 +88,8 @@ class PluginManagerActivity : AppCompatActivity() {
 
     @Volatile
     private var busy = false
+    private var ui by androidx.compose.runtime.mutableStateOf(PluginManagerUiState())
+    private var repoInput by androidx.compose.runtime.mutableStateOf("")
 
     /** 列表代数：异步健康检查回填前校验，避免旧结果覆盖新一轮刷新。 */
     @Volatile
@@ -113,7 +118,29 @@ class PluginManagerActivity : AppCompatActivity() {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         Ui.applyDynamicColors(this)
-        setContentView(buildUi())
+        setMiuixContent {
+            com.dsh.launcher.ui.miuix.components.MiuixPluginManagerScreen(
+                state = ui,
+                repoInput = repoInput,
+                onRepoChange = { repoInput = it },
+                onBack = { finish() },
+                onRefresh = { onManualRefresh() },
+                onBootstrap = { bootstrapNow() },
+                onReset = { resetBuiltins() },
+                onRewire = { rewireBuiltins() },
+                onRestart = { restartFlow() },
+                onBundledAction = { id, action ->
+                    if (action == PluginRowAction.WIRE) wireBundled(id) else repairSingle(id)
+                },
+                onPresetRewire = { rewireBuiltins() },
+                onUninstall = { uninstall(it) },
+                onInstallRepo = { installFromRepo() },
+                onToggleLog = { setLogExpanded(!ui.logExpanded) },
+                onCopyLog = { copyLog() },
+                onAcceptDialog = { acceptPluginDialog() },
+                onDismissDialog = { ui = ui.copy(dialog = null) },
+            )
+        }
         appendLog("插件管理就绪（内置 ${BUNDLED.size} 个 + $PRESET_DIR 预设）")
         refreshList()
         handler.post(pollRunnable)
@@ -239,12 +266,8 @@ class PluginManagerActivity : AppCompatActivity() {
     }
 
     private fun setLogExpanded(expanded: Boolean) {
-        if (!::logBody.isInitialized || !::logToggle.isInitialized) return
         logExpanded = expanded
-        logBody.visibility = if (expanded) View.VISIBLE else View.GONE
-        logToggle.text = if (expanded) "收起" else "展开"
-        logToggle.contentDescription = if (expanded) "收起运行日志" else "展开运行日志"
-        if (expanded) logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+        ui = ui.copy(logExpanded = expanded)
     }
 
     // ── 状态与列表渲染 ────────────────────────────────────
@@ -254,11 +277,7 @@ class PluginManagerActivity : AppCompatActivity() {
             val up = runCatching { DshFlow.isWebUp(this) }.getOrDefault(false)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                val color = if (up) Ui.SUCCESS else Ui.TEXT_SECONDARY
-                servicePill.text = if (up) "dsh 运行中" else "dsh 已停止"
-                servicePill.setTextColor(color)
-                servicePill.background = Ui.rounded(this, Ui.withAlpha(color, 0x1F), 11, Ui.withAlpha(color, 0x55))
-                servicePill.contentDescription = if (up) "本地 dsh 服务运行中" else "本地 dsh 服务已停止"
+                ui = ui.copy(serviceUp = up)
             }
         }
     }
@@ -275,22 +294,16 @@ class PluginManagerActivity : AppCompatActivity() {
 
     private fun refreshList() {
         val gen = ++listGeneration
-        listBox.removeAllViews()
 
         // 未就绪 → 引导卡
         if (!pluginsDir().exists()) {
-            listBox.addView(buildBootstrapCard())
+            ui = ui.copy(ready = false, loading = false)
             return
         }
 
         // 骨架先上屏；重活（prebuilt.tgz 的 tar 探测等）全部移到后台——
         // 此前在主线程同步扫描曾把主线程卡过 ANR 阈值，被 ColorOS 直接杀进程（表现为闪退）
-        listBox.addView(buildOverviewSkeleton())
-        listBox.addView(sectionHeader("内置插件", null))
-        listBox.addView(makeCard("健康检测中…", "目录 · package.json · 装配状态 · 内置源可用性", "", "…", emptyList()))
-        listBox.addView(sectionHeader("路由预设", null))
-        listBox.addView(sectionHeader("在线扩展", null))
-        listBox.addView(buildInstallCard())
+        ui = ui.copy(ready = true, loading = true)
 
         thread(name = "plugin-health-scan") {
             val bundled = BUNDLED.sorted().map { id -> Triple(id, healthOf(id), readVersion(id)) }
@@ -320,52 +333,26 @@ class PluginManagerActivity : AppCompatActivity() {
         extras: List<PluginInfo>,
         issues: List<Pair<String, String>>
     ) {
-        listBox.removeAllViews()
-        listBox.addView(buildOverviewCard(bundled.size, extras.size, issues))
-
-        listBox.addView(sectionHeader("内置组件", bundled.size.toString() + " 个"))
-        for ((id, h, ver) in bundled) {
-            val status: String
-            val actions = mutableListOf<Pair<String, () -> Unit>>()
-            when {
-                !h.dirExists -> {
-                    status = if (h.srcOk) "缺失 · 可修复" else "未内置"
-                    if (h.srcOk) actions.add("恢复" to { repairSingle(id) })
-                }
-                !h.healthy -> {
-                    status = if (h.srcOk) "已损坏 · 可修复" else "已损坏"
-                    if (h.srcOk) actions.add("修复" to { repairSingle(id) })
-                }
-                !h.wired -> {
-                    status = "待装配"
-                    actions.add("装配" to { wireBundled(id) })
-                }
-                else -> status = "已装配"
+        val rows = bundled.map { (id, h, ver) ->
+            val status = when {
+                !h.dirExists -> if (h.srcOk) "缺失 · 可修复" else "未内置"
+                !h.healthy -> if (h.srcOk) "已损坏 · 可修复" else "已损坏"
+                !h.wired -> "待装配"
+                else -> "已装配"
             }
-            listBox.addView(makeCard(id, BUNDLED_DESC[id] ?: "", ver, status, actions))
+            val action = when {
+                !h.dirExists || !h.healthy -> if (h.srcOk) PluginRowAction.REPAIR else PluginRowAction.NONE
+                !h.wired -> PluginRowAction.WIRE
+                else -> PluginRowAction.NONE
+            }
+            PluginRowUi(id, PluginDisplay.title(id), BUNDLED_DESC[id] ?: "", ver, status, action)
         }
-
-        listBox.addView(sectionHeader("路由预设", "内置"))
-        listBox.addView(makeCard(
-            PRESET_DIR, PRESET_DESC, "preset",
-            if (presetOk) "已安装" else "待装配",
-            if (presetOk) emptyList() else listOf("重新装配" to { rewireBuiltins() })
-        ))
-
-        listBox.addView(sectionHeader("已安装的在线扩展", extras.size.toString() + " 个"))
-        if (extras.isEmpty()) {
-            listBox.addView(TextView(this).apply {
-                text = "还没有在线扩展。可以从下方安装，或在首次安装时选择预装插件。"
-                textSize = 12.5f
-                setTextColor(Ui.TEXT_SECONDARY)
-                setLineSpacing(dp(2).toFloat(), 1f)
-                setPadding(dp(2), dp(2), dp(2), dp(8))
-            })
-        }
-        for (info in extras) {
-            listBox.addView(makeCard(info.name, info.desc, info.version, "已装配", listOf("卸载" to { uninstall(info.name) })))
-        }
-        listBox.addView(buildInstallCard())
+        val extraRows = extras.map { info -> PluginRowUi(info.name, PluginDisplay.title(info.name), info.desc, info.version, "已装配", PluginRowAction.UNINSTALL) }
+        ui = ui.copy(
+            ready = true, loading = false, bundledCount = bundled.size, extraCount = extras.size,
+            builtins = rows, presetOk = presetOk, extras = extraRows,
+            issues = issues.map { (id, why) -> PluginDisplay.title(id) + "：" + why },
+        )
     }
 
     /** 健康检测期间的概览占位。 */
@@ -683,19 +670,7 @@ class PluginManagerActivity : AppCompatActivity() {
     private fun setBusy(b: Boolean) {
         busy = b
         runOnUiThread {
-            progress.visibility = if (b) View.VISIBLE else View.GONE
-            // 引导卡路径（插件源未就绪）不会创建主操作按钮：逐个判 isInitialized 防崩
-            val btns = mutableListOf<View>()
-            resetBtn?.let { btns.add(it) }
-            if (::wireBtn.isInitialized) btns.add(wireBtn)
-            if (::restartBtn.isInitialized) btns.add(restartBtn)
-            if (::installBtn.isInitialized) btns.add(installBtn)
-            btns.forEach {
-                it.isEnabled = !b
-                it.alpha = if (b) 0.5f else 1f
-            }
-            // 开始操作自动展开日志，让安装/修复过程可见；结束后保持展开供查看结果。
-            if (b) setLogExpanded(true)
+            ui = ui.copy(busy = b, logExpanded = ui.logExpanded || b)
         }
     }
 
@@ -703,10 +678,15 @@ class PluginManagerActivity : AppCompatActivity() {
         logSb.append("${System.currentTimeMillis() % 100000}\t$m\n")
         if (logSb.length > 20000) logSb.delete(0, logSb.length / 2)
         runOnUiThread {
-            if (isFinishing || isDestroyed || !::logView.isInitialized) return@runOnUiThread
-            logView.text = logSb.toString()
-            if (logExpanded) logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            ui = ui.copy(logText = logSb.toString())
         }
+    }
+
+    private fun copyLog() {
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("插件管理日志", logSb.toString()))
+        toast("已复制运行日志")
     }
 
     /** 后台线程安全版列表刷新。 */
@@ -855,7 +835,7 @@ class PluginManagerActivity : AppCompatActivity() {
 
     private fun installFromRepo() {
         if (!guardBusy()) return
-        val raw = input.text.toString().trim()
+        val raw = repoInput.trim()
         val repo = parseRepo(raw)
         if (repo == null) {
             appendLog("仓库格式无效：$raw（应形如 owner/repo 或 https://github.com/owner/repo）")
@@ -954,62 +934,71 @@ class PluginManagerActivity : AppCompatActivity() {
     /** 重新装配内置插件：--plugins-only，不改 dsh 本体。 */
     private fun rewireBuiltins() {
         if (!guardBusy()) return
-        AlertDialog.Builder(this)
-            .setTitle("重新装配内置插件")
-            .setMessage("跳过 npm 更新，仅重新装配全部内置插件与路由预设（--plugins-only）。继续？")
-            .setPositiveButton("执行") { _, _ ->
-                setBusy(true)
-                Thread {
-                    try {
-                        ensureHarnessTools()
-                        val code = rewireCore("重新装配")
-                        if (code == 0) appendLog("   ✓ 重新装配完成")
-                        refreshListSafe()
-                    } catch (t: Throwable) {
-                        appendLog("重新装配异常: ${t.message}")
-                    } finally {
-                        setBusy(false)
-                    }
-                }.start()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        ui = ui.copy(dialog = PluginConfirmUi(
+            PluginConfirmKind.REWIRE, "重新装配内置插件",
+            "跳过 npm 更新，仅重新装配全部内置插件与路由预设（--plugins-only）。继续？", "执行",
+        ))
+    }
+
+    private fun acceptPluginDialog() {
+        val request = ui.dialog ?: return
+        ui = ui.copy(dialog = null)
+        when (request.kind) {
+            PluginConfirmKind.REWIRE -> executeRewireBuiltins()
+            PluginConfirmKind.RESET -> executeResetBuiltins()
+        }
+    }
+
+    private fun executeRewireBuiltins() {
+        if (!guardBusy()) return
+        setBusy(true)
+        Thread {
+            try {
+                ensureHarnessTools()
+                val code = rewireCore("重新装配")
+                if (code == 0) appendLog("   ✓ 重新装配完成")
+                refreshListSafe()
+            } catch (t: Throwable) {
+                appendLog("重新装配异常: ${t.message}")
+            } finally { setBusy(false) }
+        }.start()
     }
 
     /** 一键重置：同步源 → 修复异常副本 → 整体重新装配。 */
     private fun resetBuiltins() {
         if (!guardBusy()) return
-        AlertDialog.Builder(this)
-            .setTitle("一键重置内置插件")
-            .setMessage("将清理损坏/缺失的插件副本并从 APK 内置源恢复，然后整体重新装配。\n不动 dsh 本体与已安装的在线扩展。继续？")
-            .setPositiveButton("重置") { _, _ ->
-                setBusy(true)
-                Thread {
-                    try {
-                        ensureHarnessTools()
-                        syncExtraPluginsSource()
-                        for (id in BUNDLED.sorted()) {
-                            val h = healthOf(id)
-                            val needsRepair = (!h.dirExists || !h.healthy) && h.srcOk
-                            if (needsRepair) {
-                                appendLog(">> 恢复 $id …")
-                                appendLog(if (repairFromSource(id)) "   ✓ $id 已从内置源恢复" else "   ✗ $id 恢复失败")
-                            } else if (h.dirExists && !h.healthy) {
-                                appendLog("   ⚠ $id 损坏且无内置源可恢复，跳过")
-                            }
-                        }
-                        val code = rewireCore("重置装配")
-                        appendLog(if (code == 0) "✓ 一键重置完成" else "✗ 重置装配失败（exit=$code），可再试或查看日志")
-                    } catch (t: Throwable) {
-                        appendLog("重置异常: ${t.message}")
-                    } finally {
-                        setBusy(false)
-                        refreshListSafe()
+        ui = ui.copy(dialog = PluginConfirmUi(
+            PluginConfirmKind.RESET, "一键重置内置插件",
+            "将清理损坏/缺失的插件副本并从 APK 内置源恢复，然后整体重新装配。\n不动 dsh 本体与已安装的在线扩展。继续？", "重置",
+        ))
+    }
+
+    private fun executeResetBuiltins() {
+        if (!guardBusy()) return
+        setBusy(true)
+        Thread {
+            try {
+                ensureHarnessTools()
+                syncExtraPluginsSource()
+                for (id in BUNDLED.sorted()) {
+                    val h = healthOf(id)
+                    val needsRepair = (!h.dirExists || !h.healthy) && h.srcOk
+                    if (needsRepair) {
+                        appendLog(">> 恢复 $id …")
+                        appendLog(if (repairFromSource(id)) "   ✓ $id 已从内置源恢复" else "   ✗ $id 恢复失败")
+                    } else if (h.dirExists && !h.healthy) {
+                        appendLog("   ⚠ $id 损坏且无内置源可恢复，跳过")
                     }
-                }.start()
+                }
+                val code = rewireCore("重置装配")
+                appendLog(if (code == 0) "✓ 一键重置完成" else "✗ 重置装配失败（exit=$code），可再试或查看日志")
+            } catch (t: Throwable) {
+                appendLog("重置异常: ${t.message}")
+            } finally {
+                setBusy(false)
+                refreshListSafe()
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }.start()
     }
 
     /** 同步 assets 的 extra-plugins 源到 files（clearFirst 自愈坏拷贝）。 */
@@ -1153,3 +1142,35 @@ class PluginManagerActivity : AppCompatActivity() {
         }
     }
 }
+
+/** 插件行动作，由 Activity 映射回原有安装/修复实现。 */
+internal enum class PluginRowAction { NONE, REPAIR, WIRE, UNINSTALL }
+
+internal data class PluginRowUi(
+    val id: String,
+    val title: String,
+    val description: String,
+    val version: String,
+    val status: String,
+    val action: PluginRowAction,
+)
+
+internal data class PluginManagerUiState(
+    val ready: Boolean = true,
+    val loading: Boolean = false,
+    val serviceUp: Boolean = false,
+    val bundledCount: Int = 0,
+    val extraCount: Int = 0,
+    val issues: List<String> = emptyList(),
+    val builtins: List<PluginRowUi> = emptyList(),
+    val presetOk: Boolean = false,
+    val extras: List<PluginRowUi> = emptyList(),
+    val busy: Boolean = false,
+    val logExpanded: Boolean = false,
+    val logText: String = "",
+    val dialog: PluginConfirmUi? = null,
+)
+
+internal enum class PluginConfirmKind { REWIRE, RESET }
+
+internal data class PluginConfirmUi(val kind: PluginConfirmKind, val title: String, val message: String, val confirmText: String)

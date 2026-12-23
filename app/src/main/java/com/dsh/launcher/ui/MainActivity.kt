@@ -21,6 +21,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.dsh.launcher.ui.miuix.components.MiuixMainScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.button.MaterialButton
 import java.io.File
@@ -64,6 +69,9 @@ class MainActivity : AppCompatActivity() {
     private var flowTimer: TextView? = null
     private var flowStartedAt = 0L
     private var contentRoot: LinearLayout? = null
+    private var ui by mutableStateOf(MainActivityUiState())
+    private var pendingRollbackVersion: String? = null
+    private var pendingRetryPackages: List<String> = emptyList()
 
     private val logSb = StringBuilder()
     private var phase = Phase.FIRST_INSTALL
@@ -89,10 +97,8 @@ class MainActivity : AppCompatActivity() {
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (flowing) {
-                flowTimer?.let { tv ->
-                    val sec = (android.os.SystemClock.elapsedRealtime() - flowStartedAt).coerceAtLeast(0L) / 1000
-                    tv.text = "已用时 ${sec}s · 就绪后自动进入 WebUI"
-                }
+                val sec = (android.os.SystemClock.elapsedRealtime() - flowStartedAt).coerceAtLeast(0L) / 1000
+                ui = ui.copy(flowTimer = "已用时 ${sec}s · 就绪后自动进入 WebUI")
             } else refreshRunState(silent = true)
             // 回滚卡片动态刷新（boot 进度 / 观察期倒计时 / 崩溃循环进度随时间变化）
             if (!flowing) refreshRollbackCard()
@@ -105,9 +111,7 @@ class MainActivity : AppCompatActivity() {
                     if (latest != null) {
                         runOnUiThread {
                             updateAvailable = true
-                            updateLabel.text = "可更新至 v$latest"
-                            updateLabel.setTextColor(Ui.BRAND)
-                            updateBtn.contentDescription = "DSH 核心，发现新版本 v$latest，点击更新"
+                            ui = ui.copy(updateSubtitle = "可更新至 v$latest", updateTone = MainTone.ACCENT, updateAvailable = true)
                         }
                     }
                 }
@@ -131,7 +135,32 @@ class MainActivity : AppCompatActivity() {
             finish()
             return
         }
-        setContentView(buildUi())
+        setMiuixContent {
+            MiuixMainScreen(
+                state = ui,
+                onPrimary = { onPrimaryClicked() },
+                onOpenConsole = { startActivity(Intent(this@MainActivity, ConsoleActivity::class.java)) },
+                onTerminal = { openTerminal() },
+                onPlugins = { startActivity(Intent(this@MainActivity, PluginManagerActivity::class.java)) },
+                onOverlay = { startActivity(Intent(this@MainActivity, OverlaySettingsActivity::class.java)) },
+                onSettings = { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) },
+                onHelp = { toggleHelp() },
+                onCore = { if (updateAvailable) startUpdate() else checkForUpdates(force = true) },
+                onStop = { confirmStopDsh() },
+                onEnvAction = { action -> when (action) {
+                    EnvAction.STORAGE -> { awaitingAllFiles = true; openAllFilesAccessSettings() }
+                    EnvAction.OVERLAY -> openOverlayPermissionSettings()
+                    EnvAction.ACCESSIBILITY -> openAccessibilitySettings()
+                    EnvAction.BATTERY -> openBatteryOptimizationSettings()
+                    EnvAction.NONE -> Unit
+                } },
+                onRollback = { confirmRollback() },
+                onConfirmTemp = { confirmTempVersion() },
+                onDismissDialog = { dismissMainConfirm() },
+                onAcceptDialog = { acceptMainConfirm() },
+                onRefresh = { refreshRunState(silent = true); refreshRollbackCard() },
+            )
+        }
         // 只自动请求运行所需的存储权限。悬浮窗/电池优化等高影响授权改为「运行环境」里
         // 明确可见、按需点击的状态项，避免首次启动连续弹出多个系统设置页。
         requestStoragePermissions()
@@ -139,6 +168,12 @@ class MainActivity : AppCompatActivity() {
         // 状态桥接服务（服务已运行时幂等；无障碍通道由系统自动连接，无需此处处理）
         if (BridgePrefs(this).overlayEnabled()) {
             runCatching { StatusBridgeService.start(this) }
+        }
+        // 应用进程被系统回收后重新打开：DSH 可能仍由 nohup 运行；为显式开启接入的 DSH
+        // 恢复启动器拥有的回环网关。未开启或 DSH 不期望运行时绝不启动 Magpie。
+        if (Supervisor.desiredRunning(this) && MagpieDshIntegration.isEnabled(this)) {
+            val app = applicationContext
+            Thread({ runCatching { MagpieDshIntegration.startForDsh(app) } }, "magpie-ui-resume").apply { isDaemon = true; start() }
         }
         // 冷启动自动路由：首次=安装+启动；已装=启动；已在跑=直接进 WebUI。
         // 从 WebView 的返回键显式回启动器时只刷新状态，不能再次自动跳回 WebUI。
@@ -158,11 +193,11 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         // WebView 以 CLEAR_TOP|SINGLE_TOP 返回时复用本实例：停在启动器，仅刷新运行状态。
-        if (intent?.getBooleanExtra(EXTRA_RETURN_FROM_WEB, false) == true) refreshRunState()
+        if (intent.getBooleanExtra(EXTRA_RETURN_FROM_WEB, false)) refreshRunState()
     }
 
     override fun onDestroy() {
@@ -257,24 +292,17 @@ class MainActivity : AppCompatActivity() {
             }
             mark + title + tail
         }
-        val builder = AlertDialog.Builder(this)
-            .setTitle(if (failed.isEmpty()) "预装插件已就绪" else "部分预装插件未完成")
-            .setMessage(
-                lines + if (failed.isEmpty()) "\n\n选中的扩展已加入当前 DSH profile。"
-                else "\n\n基础服务和已成功的插件不受影响。可以重试失败项；完整输出保留在命令控制台日志中。"
-            )
-        if (failed.isEmpty()) {
-            builder.setPositiveButton("好的", null).show()
-        } else {
-            builder.setCancelable(false)
-                .setPositiveButton("重试失败项") { _, _ ->
-                    PreinstallStore.retryFailed(this, failed.map { it.packageName })
-                    // 在线依赖可能影响启动，重试走完整重装配以重新应用 Android 兼容补丁并重启 Web。
-                    beginFlow(DshFlow.Mode.INSTALL_AND_START, forceFullInstall = true)
-                }
-                .setNegativeButton("稍后") { _, _ -> PreinstallStore.dismissFailed(this) }
-                .show()
-        }
+        val message = lines + if (failed.isEmpty()) "\n\n选中的扩展已加入当前 DSH profile。"
+            else "\n\n基础服务和已成功的插件不受影响。可以重试失败项；完整输出保留在命令控制台日志中。"
+        pendingRetryPackages = failed.map { it.packageName }
+        ui = ui.copy(confirm = MainConfirmUi(
+            kind = if (failed.isEmpty()) MainConfirmKind.REPORT_OK else MainConfirmKind.REPORT_FAILED,
+            title = if (failed.isEmpty()) "预装插件已就绪" else "部分预装插件未完成",
+            message = message,
+            confirmText = if (failed.isEmpty()) "好的" else "重试失败项",
+            dismissText = if (failed.isEmpty()) null else "稍后",
+            dismissible = failed.isEmpty(),
+        ))
     }
 
     // ---------------- 自动启动流程 ----------------
@@ -297,9 +325,7 @@ class MainActivity : AppCompatActivity() {
         lastMode = mode
         flowStartedAt = android.os.SystemClock.elapsedRealtime()
         logSb.setLength(0)
-        miniLog.text = ""
-        miniLog.visibility = View.GONE
-        logPanel.visibility = View.GONE
+        ui = ui.copy(showLog = false, miniLog = "", flowTimer = "已用时 0s · 就绪后自动进入 WebUI")
         val firstInstall = mode == DshFlow.Mode.INSTALL_AND_START && !DshFlow.isInstalled(this)
         val updatingRuntime = mode == DshFlow.Mode.INSTALL_AND_START && !firstInstall
         applyPhase(Phase.FLOWING,
@@ -314,12 +340,11 @@ class MainActivity : AppCompatActivity() {
                 else -> "正在拉起本地服务，就绪后会自动打开工作台，通常约 10–20 秒。"
             }
         )
-        primaryBtn.isEnabled = false
-        primaryBtn.alpha = 0.55f
-        primaryText.text = when { firstInstall -> "安装中…"; updatingRuntime -> "更新中…"; else -> "启动中…" }
-        primaryBtn.contentDescription = primaryText.text
-        (primaryBtn as? MaterialButton)?.setIconResource(if (firstInstall) R.drawable.ic_ux_download else R.drawable.ic_ux_play)
-        flowTimer?.text = "已用时 0s · 就绪后自动进入 WebUI"
+        ui = ui.copy(
+            primaryEnabled = false,
+            primaryLabel = when { firstInstall -> "安装中…"; updatingRuntime -> "更新中…"; else -> "启动中…" },
+            flowTimer = "已用时 0s · 就绪后自动进入 WebUI",
+        )
         handler.removeCallbacks(pollRunnable)
         handler.post(pollRunnable)
 
@@ -332,15 +357,14 @@ class MainActivity : AppCompatActivity() {
             onState = { s ->
                 runOnUiThread {
                     if (!accepted || !flowing) return@runOnUiThread
-                    phaseSub.text = s
+                    ui = ui.copy(subtitle = s)
                 }
             },
             onDone = { ok ->
                 runOnUiThread {
                     if (!accepted) return@runOnUiThread
                     flowing = false
-                    primaryBtn.isEnabled = true
-                    primaryBtn.alpha = 1f
+                    ui = ui.copy(primaryEnabled = true)
                     if (ok && mode != DshFlow.Mode.INSTALL_ONLY) {
                         applyPhase(Phase.RUNNING)
                         refreshRollbackCard() // 更新后可能进入临时窗口：刷新回滚卡片
@@ -367,9 +391,7 @@ class MainActivity : AppCompatActivity() {
             // 极端竞态下在检查与 launch 之间被别的入口抢先：恢复原界面并等待下一次轮询。
             flowing = false
             logSb.setLength(0)
-            miniLog.text = ""
-            miniLog.visibility = View.GONE
-            logPanel.visibility = View.GONE
+            ui = ui.copy(showLog = false, miniLog = "")
             applyPhase(if (previousPhase == Phase.FLOWING) Phase.STOPPED else previousPhase, silent = true)
             handler.removeCallbacks(pollRunnable)
             handler.post(pollRunnable)
@@ -408,55 +430,30 @@ class MainActivity : AppCompatActivity() {
             flowTitle = title,
             flowSubtitle = sub,
         )
-        val accent = when (next) {
-            Phase.RUNNING -> Ui.SUCCESS
-            Phase.STOPPED -> Ui.TEXT_MUTED
-            Phase.FIRST_INSTALL -> Ui.BRAND
-            Phase.FLOWING -> Ui.BRAND
-            Phase.ERROR -> Ui.DANGER
+        val tone = when (next) {
+            Phase.RUNNING -> MainTone.SUCCESS
+            Phase.STOPPED -> MainTone.NEUTRAL
+            Phase.FIRST_INSTALL -> MainTone.ACCENT
+            Phase.FLOWING -> MainTone.ACCENT
+            Phase.ERROR -> MainTone.ERROR
         }
-        phaseDot.background = android.graphics.drawable.GradientDrawable().apply {
-            shape = android.graphics.drawable.GradientDrawable.OVAL
-            setColor(accent)
-            setStroke(dp(3), Ui.withAlpha(accent, 0x45))
-        }
-        phaseDot.contentDescription = copy.statusBadge
-        phaseTitle.text = copy.title
-        phaseTitle.setTextColor(if (next == Phase.ERROR) Ui.DANGER else Ui.TEXT_PRIMARY)
-        phaseSub.text = copy.subtitle
-        phaseSub.setTextColor(Ui.TEXT_SECONDARY)
-        headerBadge.text = copy.statusBadge
-        headerBadge.setTextColor(accent)
-        headerBadge.background = Ui.rounded(
-            this, Ui.withAlpha(accent, 0x1F), 16, Ui.withAlpha(accent, 0x55)
-        )
-        headerBadge.contentDescription = "服务状态：" + copy.statusBadge
-
         val busy = next == Phase.FLOWING
-        progress.visibility = if (busy) View.VISIBLE else View.GONE
-        flowTimer?.visibility = if (busy) View.VISIBLE else View.GONE
-        primaryBtn.isEnabled = !busy
-        primaryBtn.alpha = if (busy) 0.55f else 1f
-        primaryText.text = copy.primaryLabel
-        primaryBtn.contentDescription = copy.primaryLabel
-        (primaryBtn as? MaterialButton)?.setIconResource(when (next) {
-            Phase.RUNNING -> R.drawable.ic_ux_arrow
-            Phase.STOPPED -> R.drawable.ic_ux_play
-            Phase.FIRST_INSTALL -> R.drawable.ic_ux_download
-            Phase.FLOWING -> R.drawable.ic_ux_download
-            Phase.ERROR -> R.drawable.ic_ux_update
-        })
-        if (Build.VERSION.SDK_INT >= 30) {
-            primaryBtn.stateDescription = if (busy) "处理中，暂时不可点击" else copy.statusBadge
-        }
-        // 破坏性动作随状态出现/消失：离线或首次安装时无需展示停止按钮。
-        stopBtn?.visibility = if (next == Phase.RUNNING || next == Phase.FLOWING) View.VISIBLE else View.GONE
+        ui = ui.copy(
+            statusBadge = copy.statusBadge,
+            tone = tone,
+            title = copy.title,
+            subtitle = copy.subtitle,
+            primaryLabel = copy.primaryLabel,
+            primaryEnabled = !busy,
+            showProgress = busy,
+            showStop = next == Phase.RUNNING || next == Phase.FLOWING,
+            flowTimer = if (busy) ui.flowTimer else null,
+        )
         if (!silent && !busy) AppLog.i("Main", "phase=" + next)
         // 就绪后收起技术日志；错误时保留末尾日志，完整日志始终在控制台。
         if (next == Phase.RUNNING) {
-            logPanel.visibility = View.GONE
-            miniLog.visibility = View.GONE
             logSb.setLength(0)
+            ui = ui.copy(showLog = false, miniLog = "")
         }
         if (next != Phase.FLOWING) syncCoreTile(DshFlow.isInstalled(this))
         refreshEnvChips()
@@ -464,23 +461,16 @@ class MainActivity : AppCompatActivity() {
 
     /** 首装/未安装时禁用核心更新入口；首次安装成功后恢复版本号和可点击状态。 */
     private fun syncCoreTile(installed: Boolean) {
-        if (!::updateBtn.isInitialized || !::updateLabel.isInitialized) return
         if (!installed) {
             updateReady = false
             updateAvailable = false
-            updateBtn.isEnabled = false
-            updateBtn.alpha = 0.55f
-            updateLabel.text = "安装后在此检查更新"
-            updateLabel.setTextColor(Ui.TEXT_SECONDARY)
-            updateBtn.contentDescription = "DSH 核心，安装后可用"
+            ui = ui.copy(updateEnabled = false, updateSubtitle = "安装后在此检查更新", updateTone = MainTone.NEUTRAL)
         } else if (!updateReady) {
             updateReady = true
             updateAvailable = false
-            updateBtn.isEnabled = true
-            updateBtn.alpha = 1f
-            updateLabel.text = "v" + DshUpdater.currentVersion(this)
-            updateLabel.setTextColor(Ui.TEXT_SECONDARY)
-            updateBtn.contentDescription = "DSH 核心，当前版本 " + DshUpdater.currentVersion(this) + "，点击检查更新"
+            ui = ui.copy(updateEnabled = true, updateSubtitle = "v" + DshUpdater.currentVersion(this), updateTone = MainTone.NEUTRAL)
+        } else {
+            ui = ui.copy(updateEnabled = !flowing)
         }
     }
 
@@ -762,9 +752,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 用户主动触发：强制查 npm 并显示结果。 */
     private fun checkForUpdates(force: Boolean) {
-        if (!::updateLabel.isInitialized) return
-        updateLabel.text = "正在检查更新…"
-        updateLabel.setTextColor(Ui.TEXT_SECONDARY)
+        ui = ui.copy(updateSubtitle = "正在检查更新…", updateTone = MainTone.NEUTRAL)
         thread {
             val latest = runCatching { DshUpdater.checkRemote(this@MainActivity, force) { /* 静默 */ } }.getOrNull()
             runOnUiThread {
@@ -772,15 +760,11 @@ class MainActivity : AppCompatActivity() {
                 when {
                     latest != null -> {
                         updateAvailable = true
-                        updateLabel.text = "可更新至 v$latest"
-                        updateLabel.setTextColor(Ui.BRAND)
-                        updateBtn.contentDescription = "DSH 核心，发现新版本 v$latest，点击更新"
+                        ui = ui.copy(updateSubtitle = "可更新至 v$latest", updateTone = MainTone.ACCENT, updateAvailable = true)
                     }
                     else -> {
                         updateAvailable = false
-                        updateLabel.text = "已是最新版本"
-                        updateLabel.setTextColor(Ui.SUCCESS)
-                        updateBtn.contentDescription = "DSH 核心，已是最新版本，点击重新检查"
+                        ui = ui.copy(updateSubtitle = "已是最新版本", updateTone = MainTone.SUCCESS)
                     }
                 }
             }
@@ -791,8 +775,7 @@ class MainActivity : AppCompatActivity() {
     private fun startUpdate() {
         if (!guardBusy("update")) return
         setBusy(true)
-        updateLabel.text = "正在更新…"
-        updateLabel.setTextColor(Ui.BRAND)
+        ui = ui.copy(updateSubtitle = "正在更新…", updateTone = MainTone.ACCENT)
         appendMiniLog(">> 开始更新 DSH 核心…")
         DshFlow.launch(
             this, DshFlow.Mode.INSTALL_ONLY,
@@ -801,8 +784,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     setBusy(false)
                     if (ok) {
-                        updateLabel.text = "更新完成 · 重启中"
-                        updateLabel.setTextColor(Ui.SUCCESS)
+                        ui = ui.copy(updateSubtitle = "更新完成 · 重启中", updateTone = MainTone.SUCCESS)
                         appendMiniLog("✓ 更新完成，正在重启服务…")
                         // 更新期间 web 一直在跑旧代码：必须先杀掉旧 node 进程，
                         // 否则 START_ONLY 检测到端口占用且 HTTP 响应正常会直接
@@ -811,8 +793,7 @@ class MainActivity : AppCompatActivity() {
                         handler.postDelayed({ beginFlow(DshFlow.Mode.START_ONLY) }, 1500)
                     } else {
                         updateAvailable = true
-                        updateLabel.text = "更新失败 · 点击重试"
-                        updateLabel.setTextColor(Ui.DANGER)
+                        ui = ui.copy(updateSubtitle = "更新失败 · 点击重试", updateTone = MainTone.ERROR, updateAvailable = true)
                         toast("更新失败，详见控制台日志")
                     }
                 }
@@ -822,25 +803,55 @@ class MainActivity : AppCompatActivity() {
 
     /** 回滚到上一版本：置安装 tag=上一版本并执行完整安装+启动（走 DshUpdater 回滚保护）。 */
     private fun confirmRollback() {
-        val prev = DshUpdater.prevVersion(this) ?: run {
-            toast("暂无可回滚版本")
-            return
-        }
+        val prev = DshUpdater.prevVersion(this) ?: run { toast("暂无可回滚版本"); return }
         if (!guardBusy("rollback")) return
-        AlertDialog.Builder(this)
-            .setTitle("回滚到 v$prev？")
-            .setMessage("将重新安装上一版本 dsh 并重启 web，当前临时版本会被替换。\n\n若插件与临时版本不兼容导致异常，回滚即可恢复。")
-            .setPositiveButton("回滚") { _, _ ->
+        pendingRollbackVersion = prev
+        ui = ui.copy(confirm = MainConfirmUi(
+            kind = MainConfirmKind.ROLLBACK, title = "回滚到 v$prev？",
+            message = "将重新安装上一版本 dsh 并重启 web，当前临时版本会被替换。\n\n若插件与临时版本不兼容导致异常，回滚即可恢复。",
+            confirmText = "回滚", danger = true,
+        ))
+    }
+
+    private fun acceptMainConfirm() {
+        val request = ui.confirm ?: return
+        ui = ui.copy(confirm = null)
+        when (request.kind) {
+            MainConfirmKind.STOP -> stopDshAll()
+            MainConfirmKind.ROLLBACK -> {
+                val prev = pendingRollbackVersion
+                pendingRollbackVersion = null
+                if (prev == null) return
                 appendMiniLog(">> 开始回滚到 v$prev …")
-                // 手动回滚不走 maybeAutoRollback：该函数有每窗口一次（KEY_AUTO_ROLLED）守卫，
-                // 自动回滚已触发过时它返回 false 且不置 tag，随后安装会用默认 latest
-                // 把临时版本原样装回（「假回滚」）。手动回滚必须强制生效。
+                // 手动回滚不走 maybeAutoRollback：该窗口一次守卫会让自动回滚过后的手动操作失效。
                 DshUpdater.forceRollbackTag(this, prev)
                 DshFlow.killAllNode(this) { }
                 beginFlow(DshFlow.Mode.INSTALL_AND_START, forceFullInstall = true)
             }
-            .setNegativeButton("取消", null)
-            .show()
+            MainConfirmKind.REPORT_OK -> Unit
+            MainConfirmKind.REPORT_FAILED -> {
+                val retry = pendingRetryPackages
+                pendingRetryPackages = emptyList()
+                if (retry.isNotEmpty()) {
+                    PreinstallStore.retryFailed(this, retry)
+                    // 在线依赖可能影响启动，重试走完整重装配以重新应用 Android 兼容补丁并重启 Web。
+                    beginFlow(DshFlow.Mode.INSTALL_AND_START, forceFullInstall = true)
+                }
+            }
+        }
+    }
+
+    private fun dismissMainConfirm() {
+        val request = ui.confirm ?: return
+        ui = ui.copy(confirm = null)
+        when (request.kind) {
+            MainConfirmKind.ROLLBACK -> pendingRollbackVersion = null
+            MainConfirmKind.REPORT_FAILED -> {
+                pendingRetryPackages = emptyList()
+                PreinstallStore.dismissFailed(this)
+            }
+            else -> Unit
+        }
     }
 
     /** 用户确认当前临时版本稳定：关闭回滚保护。 */
@@ -856,10 +867,10 @@ class MainActivity : AppCompatActivity() {
      * 崩溃循环进度（web 起不来时）、回滚/确认按钮。窗口关闭时整卡隐藏。
      */
     private fun refreshRollbackCard() {
-        if (!::rollbackCard.isInitialized || !::rollbackCardBody.isInitialized) return
-        val inWindow = DshUpdater.isTempWindow(this)
-        rollbackCard.visibility = if (inWindow) View.VISIBLE else View.GONE
-        if (!inWindow) return
+        if (!DshUpdater.isTempWindow(this)) {
+            if (ui.rollback != null) ui = ui.copy(rollback = null)
+            return
+        }
         val ctx = this
         val prev = DshUpdater.prevVersion(ctx)
         val cur = DshUpdater.tempVersion(ctx) ?: DshUpdater.currentVersion(ctx)
@@ -869,59 +880,21 @@ class MainActivity : AppCompatActivity() {
         val rolled = DshUpdater.autoRollbackUsed(ctx)
         val streak = Supervisor.failStreakCount(ctx)
         val streakLeft = Supervisor.CRASH_LOOP_ROLLBACK_STREAK_PUBLIC - streak
-
-        rollbackCardBody.removeAllViews()
-        rollbackCardBody.addView(TextView(ctx).apply {
-            text = "⏪ 临时更新 · 回滚保护中"
-            textSize = 13f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Ui.WARNING)
-        })
-        // 状态行：版本 + 自动确认进度
         val confirmLine = buildString {
             append("dsh 已临时更新到 v$cur")
             if (prev != null) append("（可回滚到 v$prev）")
             append("\n自动确认：")
-            append(
-                when {
-                    bootsLeft > 0 -> "稳定启动 $boots/$bootDotTotal${" ".repeat(0)}"
-                    observeLeftMs > 0L -> "启动次数已满，观察期剩 " + formatDuration(observeLeftMs)
-                    else -> "条件已满足，下次启动后确认"
-                }
-            )
+            append(when {
+                bootsLeft > 0 -> "稳定启动 $boots/$bootDotTotal"
+                observeLeftMs > 0L -> "启动次数已满，观察期剩 " + formatDuration(observeLeftMs)
+                else -> "条件已满足，下次启动后确认"
+            })
             if (rolled) append("\n本窗口自动回滚已用过（升级失败时仅剩手动回滚）")
         }
-        rollbackCardBody.addView(TextView(ctx).apply {
-            text = confirmLine
-            textSize = 12f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(0, dp(6), 0, dp(4))
-        })
-        // 崩溃循环进度：仅当 web 未运行且已有拉起失败累计时显示
-        if (!DshFlow.isWebUp(this) && streak > 0 && streakLeft > 0) {
-            rollbackCardBody.addView(TextView(ctx).apply {
-                text = "⚠ web 拉起失败 $streak/${Supervisor.CRASH_LOOP_ROLLBACK_STREAK_PUBLIC}，" +
-                    "再失败 $streakLeft 次将自动回滚到 v$prev"
-                textSize = 12f
-                setTextColor(Ui.WARNING)
-                setPadding(0, 0, 0, dp(4))
-            })
-        }
-        rollbackCardBody.addView(
-            Ui.buttonGrid(
-                ctx,
-                listOf(
-                    Ui.button(
-                        ctx,
-                        if (prev != null) "回滚到 v$prev" else "回滚到上一版本",
-                        { confirmRollback() },
-                        filled = false, color = Ui.WARNING
-                    ),
-                    Ui.button(ctx, "确认此版本", { confirmTempVersion() }, filled = true)
-                ),
-                columns = 2
-            )
-        )
+        val warning = if (!DshFlow.isWebUp(this) && streak > 0 && streakLeft > 0)
+            "⚠ web 拉起失败 $streak/${Supervisor.CRASH_LOOP_ROLLBACK_STREAK_PUBLIC}，再失败 $streakLeft 次将自动回滚到 v$prev"
+        else null
+        ui = ui.copy(rollback = RollbackUi(confirmLine, warning, if (prev != null) "回滚到 v$prev" else "回滚到上一版本"))
     }
 
     /** 秒数格式化成「Xh Ym / Ym Zs」短文案。 */
@@ -945,11 +918,7 @@ class MainActivity : AppCompatActivity() {
     private fun setBusy(b: Boolean) {
         flowing = b
         runOnUiThread {
-            progress.visibility = if (b) View.VISIBLE else View.GONE
-            primaryBtn.isEnabled = !b
-            primaryBtn.alpha = if (b) 0.5f else 1f
-            updateBtn.isEnabled = !b
-            updateBtn.alpha = if (b) 0.55f else 1f
+            ui = ui.copy(showProgress = b || ui.showProgress && flowing, primaryEnabled = !b, updateEnabled = !b && updateReady)
         }
     }
 
@@ -964,48 +933,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleHelp() {
-        helpBody.visibility = if (helpBody.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        ui = ui.copy(helpExpanded = !ui.helpExpanded)
     }
 
     /** 运行环境健康度：文字明确表达状态，警告项可按需点击直达系统设置。 */
     private fun refreshEnvChips() {
-        if (!::envChipsRow.isInitialized) return
-        envChipsRow.removeAllViews()
-        fun chip(label: String, color: Int, onClick: (() -> Unit)? = null) {
-            envChipsRow.addView(Ui.statusChip(this, label, color, onClick))
-        }
-
+        val chips = mutableListOf<EnvChipUi>()
+        fun chip(label: String, tone: MainTone, action: EnvAction = EnvAction.NONE) { chips += EnvChipUi(label, tone, action) }
         val nodeReady = hasNodeMarker()
-        chip(if (nodeReady) "Node 就绪" else "Node 待准备", if (nodeReady) Ui.SUCCESS else Ui.TEXT_SECONDARY)
+        chip(if (nodeReady) "Node 就绪" else "Node 待准备", if (nodeReady) MainTone.SUCCESS else MainTone.NEUTRAL)
         val termuxReady = TermuxRuntime.isReady(this)
-        chip(if (termuxReady) "Termux 就绪" else "Termux 待准备", if (termuxReady) Ui.SUCCESS else Ui.TEXT_SECONDARY)
+        chip(if (termuxReady) "Termux 就绪" else "Termux 待准备", if (termuxReady) MainTone.SUCCESS else MainTone.NEUTRAL)
 
         val storageOk = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
-        chip(if (storageOk) "存储 已授权" else "存储 需授权", if (storageOk) Ui.SUCCESS else Ui.WARNING) {
-            if (!storageOk) {
-                awaitingAllFiles = true
-                openAllFilesAccessSettings()
-            }
-        }
+        chip(if (storageOk) "存储 已授权" else "存储 需授权", if (storageOk) MainTone.SUCCESS else MainTone.WARNING, if (storageOk) EnvAction.NONE else EnvAction.STORAGE)
 
         val overlayGranted = Settings.canDrawOverlays(this)
-        chip(if (overlayGranted) "悬浮窗 已开启" else "悬浮窗 需授权", if (overlayGranted) Ui.SUCCESS else Ui.WARNING) {
-            if (!overlayGranted) openOverlayPermissionSettings()
-        }
+        chip(if (overlayGranted) "悬浮窗 已开启" else "悬浮窗 需授权", if (overlayGranted) MainTone.SUCCESS else MainTone.WARNING, if (overlayGranted) EnvAction.NONE else EnvAction.OVERLAY)
 
         val a11yEnabled = KeepAliveAccessibilityService.isEnabledInSystemSettings(this)
         val a11yFresh = a11yEnabled && KeepAliveAccessibilityService.isA11yChannelFresh(this)
         when {
-            a11yFresh -> chip("无障碍 已连接", Ui.SUCCESS)
-            a11yEnabled -> chip("无障碍 未连接", Ui.WARNING) { openAccessibilitySettings() }
-            else -> chip("无障碍 未启用", Ui.TEXT_SECONDARY) { openAccessibilitySettings() }
+            a11yFresh -> chip("无障碍 已连接", MainTone.SUCCESS)
+            a11yEnabled -> chip("无障碍 未连接", MainTone.WARNING, EnvAction.ACCESSIBILITY)
+            else -> chip("无障碍 未启用", MainTone.NEUTRAL, EnvAction.ACCESSIBILITY)
         }
 
         val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
         val batteryOk = runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
-        chip(if (batteryOk) "电池 已优化" else "电池 建议优化", if (batteryOk) Ui.SUCCESS else Ui.WARNING) {
-            if (!batteryOk) openBatteryOptimizationSettings()
-        }
+        chip(if (batteryOk) "电池 已优化" else "电池 建议优化", if (batteryOk) MainTone.SUCCESS else MainTone.WARNING, if (batteryOk) EnvAction.NONE else EnvAction.BATTERY)
+        ui = ui.copy(envChips = chips)
     }
 
     private fun openOverlayPermissionSettings() {
@@ -1038,12 +995,10 @@ class MainActivity : AppCompatActivity() {
         if (clean.startsWith(">> 仅启动模式") || clean.startsWith("OK 1/4") ||
             clean.startsWith(">> Android 兼容修复") || clean.startsWith(">> 启动 dsh web") ||
             clean.startsWith(">> dsh web 已后台启动") || clean.startsWith("DSH_WEB_PID=")) return
-        if (logPanel.visibility == View.GONE && line.isNotBlank()) logPanel.visibility = View.VISIBLE
-        if (miniLog.visibility == View.GONE && line.isNotBlank()) miniLog.visibility = View.VISIBLE
         logSb.append(line).append("\n")
         val lines = logSb.toString().split("\n")
         if (lines.size > 6) logSb.clear().append(lines.takeLast(6).joinToString("\n")).append("\n")
-        miniLog.text = logSb.toString().trimEnd()
+        ui = ui.copy(miniLog = logSb.toString().trimEnd(), showLog = ui.showLog || line.isNotBlank())
         AppLog.i("Main", line)
     }
 
@@ -1068,12 +1023,11 @@ class MainActivity : AppCompatActivity() {
 
     /** 停止会中断任务：先用应用内对话框确认，取消是默认安全选择。 */
     private fun confirmStopDsh() {
-        AlertDialog.Builder(this)
-            .setTitle("停止本地服务？")
-            .setMessage("正在运行的任务会被中断。本地文件和会话记录仍会保留，可以稍后重新启动。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("停止服务") { _, _ -> stopDshAll() }
-            .show()
+        ui = ui.copy(confirm = MainConfirmUi(
+            kind = MainConfirmKind.STOP, title = "停止本地服务？",
+            message = "正在运行的任务会被中断。本地文件和会话记录仍会保留，可以稍后重新启动。",
+            confirmText = "停止服务", danger = true,
+        ))
     }
 
     /** 已确认停止：杀 node 相关进程 + 停保活服务 + 刷新状态。 */

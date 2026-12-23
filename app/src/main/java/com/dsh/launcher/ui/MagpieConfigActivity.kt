@@ -20,8 +20,13 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.dsh.launcher.R
 import com.dsh.launcher.core.MagpieWebLauncher
+import com.dsh.launcher.ui.miuix.components.MagpieConfigMiuixScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
 
@@ -31,12 +36,19 @@ class MagpieConfigActivity : AppCompatActivity() {
     private lateinit var errorBox: View
     private lateinit var errorText: TextView
     private var origin: String? = null
+    private var errorMessage by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         Ui.applyDynamicColors(this)
-        setContentView(buildUi())
+        web = WebView(this)
+        configureWeb()
+        setMiuixContent {
+            MagpieConfigMiuixScreen(
+                web = web, error = errorMessage, onBack = { finish() }, onRetry = { loadConfig() },
+            )
+        }
         loadConfig()
     }
 
@@ -89,7 +101,7 @@ class MagpieConfigActivity : AppCompatActivity() {
                 return !(u.scheme == "http" && (u.host == "127.0.0.1" || u.host == "localhost"))
             }
             override fun onPageFinished(view: WebView, url: String?) {
-                errorBox.visibility = View.GONE; web.visibility = View.VISIBLE
+                errorMessage = null
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) showError("请返回设置重试启动。原因：" + error.description)
@@ -101,18 +113,18 @@ class MagpieConfigActivity : AppCompatActivity() {
         val url = MagpieWebLauncher.currentUrl()
         if (url == null) { showError("Magpie 本地服务未运行或本次会话已结束，请返回设置重新打开。"); return }
         origin = Uri.parse(url).let { "http://${it.host}:${it.port}" }
-        errorBox.visibility = View.GONE; web.visibility = View.VISIBLE
+        errorMessage = null
         web.loadUrl(url)
     }
 
     private fun showError(message: String) {
-        web.stopLoading(); web.visibility = View.INVISIBLE; errorBox.visibility = View.VISIBLE
-        errorText.text = message.take(240)
+        web.stopLoading()
+        errorMessage = message.take(240)
     }
 
     @Deprecated("Use OnBackPressedDispatcher when available")
     override fun onBackPressed() {
-        if (::web.isInitialized && web.visibility == View.VISIBLE && web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (::web.isInitialized && errorMessage == null && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
     /**

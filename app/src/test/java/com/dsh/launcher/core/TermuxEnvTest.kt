@@ -77,4 +77,21 @@ class TermuxEnvTest {
             env["LD_PRELOAD"]
         )
     }
+
+    @Test fun `Magpie 的网页临时密钥不进入 DSH exports 且专用环境仅隔离补齐真实路径`() {
+        val dshExports = TermuxEnv.webProcessExports(ctx, nodeDir).toMap()
+        assertFalse(dshExports.containsKey("MAGPIE_WEB_KEY"))
+        assertFalse(dshExports.containsKey("DSH_HOME"))
+        val shell = TermuxEnv.childShellEnv(ctx)
+        assertFalse(shell.containsKey("MAGPIE_WEB_KEY"))
+        assertFalse(shell.containsKey("DSH_HOME"))
+        val magpie = TermuxEnv.magpieDshEnv(ctx)
+        assertEquals(File(ctx.filesDir, ".dsh").absolutePath, magpie["DSH_HOME"])
+        val cliDir = File(ctx.filesDir, "dsh-prefix/node_modules/.bin").absolutePath
+        assertTrue(magpie.getValue("PATH").startsWith(cliDir + ":"))
+        assertEquals(shell["HOME"], magpie["HOME"])
+        assertFalse(magpie.containsKey("MAGPIE_WEB_KEY"))
+        // DSH 自身的环境基线不可被 Magpie 专用视图原地修改。
+        assertFalse(shell.containsKey("DSH_HOME"))
+    }
 }

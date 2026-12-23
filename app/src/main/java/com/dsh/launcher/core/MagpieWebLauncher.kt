@@ -5,63 +5,195 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** 用户点击「打开配置网页」后按需启动的 Magpie Web 会话；启动 key 由启动器只保留在内存和本进程环境，不写入 Intent/日志/偏好。WebView 会话 Cookie/站点数据可能落盘，由配置页离开时清理。 */
+/**
+ * Magpie 服务的唯一拥有者：配置网页与 DSH 接入共用同一份进程。
+ *
+ * - 只启动回环 web；随机网页 key 只在内存和子进程环境，不落盘、不进日志。
+ * - 网关地址由 Magpie 自己的只读 settings.json 决定，健康检查必须确认 /api/hello
+ *   的身份是 magpie；端口冲突或别的 HTTP 服务都不可被当作成功。
+ * - 只终止自己启动的进程。启动器进程被回收后遗留的健康 Magpie 只复用、不杀。
+ * - 配置网页与 DSH 的路径差异只在 Magpie 子进程环境补齐，DSH 的配置和凭据由
+ *   Magpie 官方 DSH 适配器维护，本类绝不读写那些内容。
+ */
 object MagpieWebLauncher {
     private const val START_TIMEOUT_SEC = 20L
+    private val WATCH_RETRY_DELAYS_MS = longArrayOf(500L, 1_500L, 4_000L)
     private val keyRandom = SecureRandom()
 
     data class Ready(val url: String, val port: Int, val reused: Boolean)
-    private class Session(val process: Process, val url: String, val port: Int)
+    data class GatewayStatus(
+        val running: Boolean,
+        val owned: Boolean,
+        val port: Int?,
+        val detail: String,
+    )
 
-    @Volatile
-    private var session: Session? = null
+    /** JVM 测试注入点；生产环境恒为 null，实际路径完全不变。 */
+    internal data class ServiceHooks(
+        val installedBinary: ((Context) -> File?)? = null,
+        val gatewayPort: ((Context) -> Int?)? = null,
+        val startProcess: ((List<String>, File, Map<String, String>) -> Process)? = null,
+        val gatewayHealthy: ((Int) -> Boolean)? = null,
+        val loopbackOpen: ((Int) -> Boolean)? = null,
+        val freePort: (() -> Int)? = null,
+        val retryDelaysMs: LongArray? = null,
+    )
 
-    /** 设置页后台线程调用：复用仍存活的会话，否则仅启动回环监听的 `magpie web --no-open`。 */
+    @Volatile internal var testHooks: ServiceHooks? = null
+    @Volatile private var watchToken = 0L
+    private class Session(val process: Process, val url: String, val port: Int, val gatewayPort: Int)
+
+    @Volatile private var session: Session? = null
+    @Volatile private var lastStatus = GatewayStatus(false, false, null, "尚未启动")
+    /** 仅表示本次应用进程中是否有 DSH 期望使用网关；不持久化，避免开机自启。 */
+    @Volatile private var wantedForDsh = false
+
+    /** 设置页只读快照，不触发网络或进程操作。 */
+    fun snapshot(): GatewayStatus = lastStatus
+
+    /** 后台线程调用：配置网页复用一个健康会话，否则只启动回环监听的 magpie web。 */
     @Synchronized
     fun open(ctx: Context): Result<Ready> {
+        val app = ctx.applicationContext
         val current = session
-        if (current != null && current.process.isAlive) {
+        if (current != null && current.process.isAlive && loopbackOpen(current.port)) {
             return Result.success(Ready(current.url, current.port, true))
         }
+        if (current != null && current.process.isAlive) stopLocked("原 Magpie 配置服务无响应，已停止")
         session = null
-        val app = ctx.applicationContext
-        val bin = MagpieInstaller.installedBinary(app)
-            ?: return Result.failure(IOException("Magpie 尚未安装，请先点「安装 Magpie」"))
+        val bin = installedBinary(app)
+            ?: return Result.failure(IOException("Magpie 尚未安装，请先点「在线安装 Magpie」"))
         var lastError: Throwable = IOException("Magpie 配置服务未返回可用本地地址")
-        repeat(3) { attempt ->
-            val port = freeLoopbackPort()
+        repeat(3) {
+            val port = nextFreePort()
             val result = startAttempt(app, bin, port)
             if (result.isSuccess) return result
             lastError = result.exceptionOrNull() ?: lastError
         }
-        return Result.failure(IOException("无法启动 Magpie 配置服务：${lastError.message ?: lastError.javaClass.simpleName}"))
+        val msg = "无法启动 Magpie 配置服务：${lastError.message ?: lastError.javaClass.simpleName}"
+        lastStatus = GatewayStatus(false, false, null, msg)
+        return Result.failure(IOException(msg))
     }
 
     /** 内置配置 WebView 从内存取得地址；进程已退出时返回 null，不返回过期 URL。 */
     fun currentUrl(): String? = synchronized(this) { session?.takeIf { it.process.isAlive }?.url }
 
+    /**
+     * DSH 启动前或设置页开启后调用。keepForDsh=true 时本次进程运行期负责在拥有
+     * 的 Magpie 意外退出后有限重试；显式停止 DSH / 关闭接入会取消该意图。
+     */
+    @Synchronized
+    fun ensureGateway(ctx: Context, keepForDsh: Boolean = false): GatewayStatus {
+        val app = ctx.applicationContext
+        if (keepForDsh) wantedForDsh = true
+        val current = session
+        if (current != null && current.process.isAlive) {
+            return if (gatewayHealthy(current.gatewayPort)) {
+                lastStatus = GatewayStatus(true, true, current.gatewayPort, "本地网关运行中")
+                lastStatus
+            } else {
+                lastStatus = GatewayStatus(false, true, current.gatewayPort, "Magpie 进程仍在，但网关未通过身份检查；请重试或查看 Magpie 配置")
+                lastStatus
+            }
+        }
+        if (current != null) session = null
+        val gwPort = gatewayPort(app)
+            ?: return unavailable("Magpie 的网关端口配置无效；未改动任何 DSH 配置")
+        // 先探测已有健康实例。它可能是外部启动的 Magpie，也可能是启动器进程被系统回收后的遗留子进程。
+        // 此时没有本进程可用的随机网页地址，但网关可以安全复用；不凭端口直接判成功。
+        if (gatewayHealthy(gwPort)) {
+            lastStatus = GatewayStatus(true, false, gwPort, "正在复用已有 Magpie 网关（非本次启动）")
+            return lastStatus
+        }
+        val bin = installedBinary(app)
+            ?: return unavailable("Magpie 未安装或不可执行")
+        val started = startAttempt(app, bin, nextFreePort())
+        if (started.isSuccess) return lastStatus
+        return unavailable(started.exceptionOrNull()?.message ?: "Magpie 网关启动失败")
+    }
+
+    /** 显式停止 DSH/关闭接入时调用：停止自有网关并取消自动重启；外部 Magpie 不动。 */
+    @Synchronized
+    fun onDshStopped() {
+        wantedForDsh = false
+        if (session != null) stopLocked("DSH 已停止，Magpie 网关已退出")
+        else if (lastStatus.owned) lastStatus = GatewayStatus(false, false, lastStatus.port, "DSH 已停止")
+    }
+
+    /** 只停本次启动器拥有的进程；用于关闭接入成功之后。 */
+    @Synchronized
+    fun stopOwnedGateway() {
+        wantedForDsh = false
+        if (session != null) stopLocked("Magpie 接入已关闭")
+    }
+
+    /** 仅测试清理单例状态；不读写 DSH/Magpie 的配置或凭据。 */
+    @Synchronized
+    internal fun resetForTest() {
+        wantedForDsh = false
+        watchToken++
+        val current = session
+        session = null
+        try {
+            current?.process?.destroy()
+            current?.process?.let { if (it.isAlive) it.waitFor(200L, TimeUnit.MILLISECONDS) }
+        } catch (_: Throwable) {}
+        testHooks = null
+        lastStatus = GatewayStatus(false, false, null, "尚未启动")
+    }
+
+    private fun unavailable(message: String): GatewayStatus {
+        lastStatus = GatewayStatus(false, false, null, message.take(300))
+        return lastStatus
+    }
+
+    private fun stopLocked(detail: String) {
+        val current = session ?: return
+        session = null
+        try {
+            current.process.destroy()
+            if (!current.process.waitFor(1200L, TimeUnit.MILLISECONDS)) {
+                current.process.destroyForcibly()
+                runCatching { current.process.waitFor(500L, TimeUnit.MILLISECONDS) }
+            }
+        } catch (_: Throwable) {}
+        lastStatus = GatewayStatus(false, false, current.gatewayPort, detail)
+    }
+
     private fun startAttempt(ctx: Context, bin: File, port: Int): Result<Ready> {
         val home = TermuxRuntime.home(ctx).apply { mkdirs() }
+        val gwPort = gatewayPort(ctx)
+            ?: return Result.failure(IOException("Magpie 的网关端口配置无效"))
+        lastStatus = GatewayStatus(false, false, gwPort, "正在启动本地 Magpie 网关")
         val key = ByteArray(32).also(keyRandom::nextBytes)
             .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
         val command = listOf(bin.absolutePath, "web", "--no-open", "--addr", "127.0.0.1:$port")
+        val childEnv = LinkedHashMap<String, String>(TermuxEnv.magpieDshEnv(ctx))
+        // 只有 Magpie 得到网页临时 key；DSH 的 Web UI exports 与本进程环境均不注入它。
+        childEnv["MAGPIE_WEB_KEY"] = key
+        childEnv["NO_COLOR"] = "1"
         val process = try {
-            val pb = ProcessBuilder(command).directory(home).redirectErrorStream(true)
-            val env = pb.environment()
-            env.clear()
-            env.putAll(TermuxEnv.childShellEnv(ctx))
-            env["MAGPIE_WEB_KEY"] = key
-            env["NO_COLOR"] = "1"
-            pb.start()
+            val starter = testHooks?.startProcess
+            if (starter != null) starter(command, home, childEnv)
+            else {
+                val pb = ProcessBuilder(command).directory(home).redirectErrorStream(true)
+                val env = pb.environment()
+                env.clear()
+                // 真实 DSH_HOME/PATH 只给 Magpie 子进程；不修改 DSH 自身环境。
+                env.putAll(childEnv)
+                pb.start()
+            }
         } catch (t: Throwable) {
             return Result.failure(IOException("内置 Magpie 无法启动（${t.javaClass.simpleName}）"))
         }
@@ -93,23 +225,104 @@ object MagpieWebLauncher {
 
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(START_TIMEOUT_SEC)
         var url: String? = null
+        var gatewayOk = false
         while (System.nanoTime() < deadline) {
             url = readyLine.get()
-            if (url != null && process.isAlive && probeLoopback(port)) break
+            if (url != null && process.isAlive && loopbackOpen(port)) {
+                if (gatewayHealthy(gwPort)) { gatewayOk = true; break }
+            }
             if (!process.isAlive) break
             Thread.sleep(120)
         }
-        if (url == null || !process.isAlive || !probeLoopback(port)) {
+        if (url == null || !process.isAlive || !loopbackOpen(port) || !gatewayOk) {
             process.destroy()
             if (process.isAlive) process.destroyForcibly()
             runCatching { reader.join(300) }
             val detail = synchronized(outputTail) { outputTail.lastOrNull { it.isNotBlank() } }
-                ?: if (process.isAlive) "等待本地配置服务超时" else "Magpie 进程已退出（exit=${runCatching { process.exitValue() }.getOrNull() ?: "?"}）"
+                ?: if (url != null && process.isAlive) "Magpie 配置页已启动，但本地网关未通过身份检查"
+                   else if (process.isAlive) "等待本地服务超时" else "Magpie 进程已退出（exit=${runCatching { process.exitValue() }.getOrNull() ?: "?"}）"
             return Result.failure(IOException(detail.take(300)))
         }
-        val ready = Session(process, url, port)
+        val ready = Session(process, url, port, gwPort)
         session = ready
+        lastStatus = GatewayStatus(true, true, gwPort, "本地网关运行中")
+        armExitWatcher(ctx, process)
         return Result.success(Ready(url, port, false))
+    }
+
+    /** 只观察本次拥有的子进程退出。意外退出且仍被 DSH 需要时做有限退避重启，随后可见地失败。 */
+    private fun armExitWatcher(ctx: Context, process: Process) {
+        val token = ++watchToken
+        Thread({
+            try { process.waitFor() } catch (_: Throwable) {}
+            val stillOurs = synchronized(this) {
+                if (session?.process !== process || token != watchToken) return@Thread
+                session = null
+                lastStatus = GatewayStatus(false, false, null, "Magpie 网关意外退出，正在恢复")
+                wantedForDsh
+            }
+            if (!stillOurs) return@Thread
+            val delays = testHooks?.retryDelaysMs ?: WATCH_RETRY_DELAYS_MS
+            for (delay in delays) {
+                try { Thread.sleep(delay) } catch (_: InterruptedException) { return@Thread }
+                if (!wantedForDsh || token != watchToken) return@Thread
+                val status = synchronized(this) {
+                    if (!wantedForDsh || token != watchToken) return@Thread
+                    if (session != null) snapshot() else ensureGateway(ctx, keepForDsh = true)
+                }
+                if (status.running) return@Thread
+                if (!wantedForDsh) return@Thread
+            }
+            synchronized(this) {
+                if (session == null && wantedForDsh && token == watchToken) {
+                    val why = lastStatus.detail.takeIf { it.isNotBlank() } ?: "启动失败"
+                    lastStatus = GatewayStatus(false, false, lastStatus.port, "Magpie 多次恢复失败：$why")
+                }
+            }
+        }, "magpie-exit-watch").apply { isDaemon = true; start() }
+    }
+
+    private fun installedBinary(ctx: Context): File? {
+        val hook = testHooks?.installedBinary ?: return MagpieInstaller.installedBinary(ctx)
+        return hook(ctx)
+    }
+
+    private fun nextFreePort(): Int = testHooks?.freePort?.invoke() ?: freeLoopbackPort()
+
+    private fun gatewayHealthy(port: Int): Boolean {
+        val hook = testHooks?.gatewayHealthy ?: return probeGateway(port)
+        return hook(port)
+    }
+
+    private fun loopbackOpen(port: Int): Boolean {
+        val hook = testHooks?.loopbackOpen ?: return probeLoopback(port)
+        return hook(port)
+    }
+
+    private fun gatewayPort(ctx: Context): Int? {
+        testHooks?.gatewayPort?.let { return it(ctx) }
+        val settings = File(File(TermuxRuntime.home(ctx), ".config/magpie"), "settings.json")
+        val raw = try { if (settings.isFile) settings.readText(Charsets.UTF_8) else null } catch (_: Throwable) { return null }
+        return MagpieDshContract.gatewayPort(raw)
+    }
+
+    internal fun probeGateway(port: Int): Boolean {
+        if (port !in 1..65535) return false
+        val conn = try { URL("http://127.0.0.1:$port/api/hello").openConnection() as HttpURLConnection } catch (_: Throwable) { return false }
+        return try {
+            conn.connectTimeout = 400
+            conn.readTimeout = 450
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "GET"
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(2048) }
+            MagpieDshContract.isMagpieHello(code, body)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { conn.disconnect() }
+        }
     }
 
     private fun freeLoopbackPort(): Int = ServerSocket().use { socket ->
@@ -141,5 +354,5 @@ object MagpieWebLauncher {
         return text.take(240)
     }
 
-    private fun stripAnsi(raw: String): String = raw.replace(Regex("\\u001B\\[[0-?]*[ -/]*[@-~]"), "")
+    private fun stripAnsi(raw: String): String = MagpieDshContract.stripAnsi(raw)
 }

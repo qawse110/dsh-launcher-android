@@ -15,6 +15,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.google.android.material.color.DynamicColors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -28,6 +31,8 @@ import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
 import com.dsh.launcher.R
+import com.dsh.launcher.ui.miuix.components.TerminalMiuixScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 
 /**
  * 内置终端：基于 Termux terminal-view/emulator，在单 App 内提供真实 PTY shell。
@@ -49,6 +54,7 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     /** Termux 风格：按一下音量键 = Ctrl 修饰键（针对硬件键盘；软键盘用底部 CTRL 键）。
      *  下次任意字母键按下即发送 Ctrl+字母，并自动清除。 */
     private var ctrlModifier = false
+    private var terminalUi by mutableStateOf(TerminalUiState())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -142,13 +148,34 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
 
         setContentView(root)
 
+        setMiuixContent {
+            TerminalMiuixScreen(
+                terminalView = terminalView,
+                state = terminalUi,
+                onBack = { handleTerminalBack() },
+                onPaste = { pasteFromClipboard() },
+                onMore = { showMoreMenu() },
+                onKey = { ch -> terminalView.requestFocus(); runCatching { session?.write(ch) } },
+                onFontDecrease = { setFontSize(currentTextSize - 1); terminalUi = terminalUi.copy(dialog = null) },
+                onFontIncrease = { setFontSize(currentTextSize + 1); terminalUi = terminalUi.copy(dialog = null) },
+                onRestartRequest = { confirmRestartSession() },
+                onExitRequest = { maybeExit() },
+                onDismissDialog = { terminalUi = terminalUi.copy(dialog = null) },
+                onAcceptDialog = {
+                    val dialog = terminalUi.dialog
+                    terminalUi = terminalUi.copy(dialog = null)
+                    if (dialog == TerminalDialogKind.RESTART) restartSession() else if (dialog == TerminalDialogKind.EXIT) finish()
+                },
+            )
+        }
+
         terminalView.post {
             try {
                 attachNewSession()
             } catch (t: Throwable) {
                 runOnUiThread {
                     session?.write(("内置终端启动失败: " + t.message + "\n"))
-                    statusLabel.text = "内置终端 · 启动失败"
+                    terminalUi = terminalUi.copy(status = "内置终端 · 启动失败")
                 }
             }
             // Termux 风格：进入终端直接弹出软键盘，避免再点一次
@@ -195,15 +222,14 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
         try {
             attachNewSession()
         } catch (t: Throwable) {
-            statusLabel.text = "内置终端 · 重启失败: ${t.message}"
+            terminalUi = terminalUi.copy(status = "内置终端 · 重启失败: ${t.message}")
         }
     }
 
     private fun updateStatusBar() {
         val shell = detectShell().substringAfterLast('/')
         val pid = session?.getPid()?.takeIf { it > 0 } ?: 0
-        statusLabel.text = if (pid > 0) "$shell · pid $pid" else "$shell · 就绪"
-        statusLabel.contentDescription = "终端会话 " + statusLabel.text
+        terminalUi = terminalUi.copy(status = if (pid > 0) "$shell · pid $pid" else "$shell · 就绪")
     }
 
     override fun onDestroy() {
@@ -255,28 +281,11 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
 
     /** 「更多」菜单收纳低频动作：字体缩放、重启、退出。 */
     private fun showMoreMenu() {
-        val items = arrayOf("减小字体（当前 " + currentTextSize + "sp）", "增大字体（当前 " + currentTextSize + "sp）", "重启终端会话", "退出终端")
-        AlertDialog.Builder(this)
-            .setTitle("终端选项")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> setFontSize(currentTextSize - 1)
-                    1 -> setFontSize(currentTextSize + 1)
-                    2 -> confirmRestartSession()
-                    3 -> maybeExit()
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        terminalUi = terminalUi.copy(dialog = TerminalDialogKind.MORE)
     }
 
     private fun confirmRestartSession() {
-        AlertDialog.Builder(this)
-            .setTitle("重启终端会话？")
-            .setMessage("当前会话中正在运行的命令会被终止，并启动一个新的 shell。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("重启") { _, _ -> restartSession() }
-            .show()
+        terminalUi = terminalUi.copy(dialog = TerminalDialogKind.RESTART)
     }
 
     /** 退出终端：会话里还有活动命令时先确认，避免误触返回键丢掉会话。 */
@@ -286,24 +295,18 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
             finish()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("退出终端？")
-            .setMessage("终端会话中可能还有正在运行的命令，退出将终止该会话。")
-            .setPositiveButton("退出", { _, _ -> finish() })
-            .setNegativeButton("取消", null)
-            .show()
+        terminalUi = terminalUi.copy(dialog = TerminalDialogKind.EXIT)
     }
 
     // ============ TerminalSessionClient ============
     override fun onTextChanged(changedSession: TerminalSession) { terminalView.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) {
         val title = changedSession.title
-        if (!title.isNullOrBlank()) statusLabel.text = title
+        if (!title.isNullOrBlank()) terminalUi = terminalUi.copy(status = title)
     }
     override fun onSessionFinished(finishedSession: TerminalSession) {
         runOnUiThread {
-            statusLabel.text = "shell 已退出 · 可在更多菜单重启"
-            statusLabel.contentDescription = "终端会话已退出，可打开更多菜单重启"
+            terminalUi = terminalUi.copy(status = "shell 已退出 · 可在更多菜单重启")
         }
     }
     override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
@@ -372,8 +375,7 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     private fun setFontSize(size: Int) {
         currentTextSize = size.coerceIn(10, 24)
         terminalView.setTextSize(currentTextSize)
-        fontLabel.text = currentTextSize.toString() + "sp"
-        fontLabel.contentDescription = "当前终端字体大小 " + currentTextSize + "sp"
+        terminalUi = terminalUi.copy(fontSize = currentTextSize)
         terminalView.post { terminalView.updateSize() }
     }
 
@@ -448,7 +450,7 @@ class TerminalActivity : AppCompatActivity(), TerminalSessionClient, TerminalVie
     }
 
     private fun updateCtrlBadge() {
-        ctrlBadge.visibility = if (ctrlModifier) View.VISIBLE else View.GONE
+        terminalUi = terminalUi.copy(ctrlActive = ctrlModifier)
     }
 
     /** v4.5 唯一 shell：内置 Termux bash（createSession 已确保就绪）。 */

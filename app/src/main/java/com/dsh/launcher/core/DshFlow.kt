@@ -473,6 +473,12 @@ object DshFlow {
         // 真机故障：dsh 新建会话时 mkdir 报 EACCES permission denied——应用私有目录
         // 正常不可能 EACCES，多为换机/备份恢复把目录属主改乱。快速失败 + 能修则修。
         if (!ensureHomeWritable(ctx, onLog)) return false
+        // 可选的 Magpie 接入：必须在 DSH 进入可请求状态前尝试准备回环网关。
+        // 失败只记录警告，不阻断 DSH 自带直连；也绝不改写 DSH 的 provider 选择。
+        if (MagpieDshIntegration.isEnabled(ctx)) {
+            runCatching { MagpieDshIntegration.startForDsh(ctx, onLog) }
+                .onFailure { onLog("WARN Magpie 准备异常（不阻断 DSH）：${it.javaClass.simpleName}") }
+        }
         // v4.5 唯一环境：内置 Termux —— 未就绪时先准备（已就绪零开销），失败即中止
         if (!TermuxRuntime.isBashReady(ctx)) {
             onLog(">> 内置 Termux 未就绪，自动准备中（首次约 10~60 秒）…")

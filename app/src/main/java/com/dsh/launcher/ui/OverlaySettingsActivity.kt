@@ -17,16 +17,30 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.documentfile.provider.DocumentFile
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.switchmaterial.SwitchMaterial
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import com.dsh.launcher.core.*
 import com.dsh.launcher.overlay.*
+import com.dsh.launcher.pet.dshgo.DshGoPetException
+import com.dsh.launcher.pet.dshgo.DshGoPetStore
+import com.dsh.launcher.pet.dshgo.DshGoPetManifest
+import com.dsh.launcher.pet.dshgo.DshGoPackageValidator
+import com.dsh.launcher.pet.dshgo.DshGoInstalledPet
+import com.dsh.launcher.pet.workshop.PetWorkshopActivity
 import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
+import com.dsh.launcher.ui.miuix.components.OverlaySettingsMiuixScreen
+import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import com.dsh.launcher.R
 
 /**
@@ -65,6 +79,23 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private var previewStatus: Pair<String, Int>? = null
     /** 当前页签仅是本页视图状态，不写入任何设置。 */
     private var activeTab = 0
+    /** 导入在后台校验/落盘；界面只展示结果，不把大 zip 读进主线程。 */
+    private var importingNative = false
+    private var lastImportMessage: String? = null
+    private var resumedOnce = false
+    private val importExecutor = Executors.newSingleThreadExecutor()
+    private var uiOverlay by mutableStateOf(OverlaySettingsUiState())
+    private var pendingRemovePetId: String? = null
+    private val ttsVoiceNames = linkedMapOf(
+        "zh-CN-XiaoxiaoNeural" to "晓晓 · 女声自然",
+        "en-US-EmmaMultilingualNeural" to "艾玛 · 中英双语",
+        "zh-CN-XiaoyiNeural" to "晓伊 · 女声活泼",
+        "zh-CN-YunxiNeural" to "云希 · 男声年轻",
+        "zh-CN-YunjianNeural" to "云健 · 男声运动",
+        "zh-CN-YunyangNeural" to "云扬 · 男声新闻",
+        "zh-CN-liaoning-XiaobeiNeural" to "晓北 · 女声东北",
+        "zh-CN-shaanxi-XiaoniNeural" to "晓妮 · 女声陕西",
+    )
 
     private val importPet = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -72,11 +103,57 @@ class OverlaySettingsActivity : AppCompatActivity() {
         if (uri != null) importFromTree(uri)
     }
 
+    private val importNativeZip = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) importDshGoFromUri(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         Ui.applyDynamicColors(this)
-        setContentView(buildUi())
+        previewView = OverlayPreviewView(this)
+        setMiuixContent {
+            OverlaySettingsMiuixScreen(
+                state = uiOverlay, preview = previewView!!,
+                onBack = { finish() },
+                onTab = { tab -> activeTab = tab.coerceIn(0, 2); reloadUi(); refreshPermissionHint() },
+                onStyle = { setStyle(it) },
+                onPetSize = { bp.setPetSize(it); rebuild() },
+                onHold = { bp.setPetCompletionHoldMs(it); reloadUi() },
+                onToggle = { key, value -> setToggle(key, value) },
+                onSelectPet = { id -> bp.setPetId(id); rebuild() },
+                onRemovePet = { id -> removeNativePet(id) },
+                onWorkshop = { startActivity(Intent(this@OverlaySettingsActivity, PetWorkshopActivity::class.java)) },
+                onImportNative = {
+                    if (!importingNative) importNativeZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                },
+                onImportLegacy = { importPet.launch(null) },
+                onRefreshPets = { rebuild() },
+                onResetPositions = {
+                    bp.resetPositions()
+                    android.widget.Toast.makeText(this, "已恢复状态条和桌宠的默认位置", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onStartService = { startBridgeService() },
+                onStopService = { StatusBridgeService.stop(this) },
+                onGrantOverlay = { openOverlaySettings() },
+                onGrantBattery = { openBatteryOptimizationSettings() },
+                onA11ySettings = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                onA11yFix = { repairA11yChannel() },
+                onOpenWeb = { startActivity(Intent(this@OverlaySettingsActivity, WebViewActivity::class.java)) },
+                onTtsEngine = { next -> if (bp.ttsEngine() != next) { bp.setTtsEngine(next); rebuild() } },
+                onTtsVoice = { id -> bp.setTtsEdgeVoice(id); reloadUi() },
+                onPreviewVoice = { previewTtsVoice() },
+                onKeepAlive = { minutes -> bp.setIdleKeepAliveMinutes(minutes); PowerGovernor.setIdleKeepAliveMinutes(minutes); reloadUi() },
+                onDismissConfirm = { uiOverlay = uiOverlay.copy(confirm = null); pendingRemovePetId = null },
+                onAcceptConfirm = { acceptOverlayConfirm() },
+                onAlternateConfirm = { uiOverlay = uiOverlay.copy(confirm = null); startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            )
+        }
+        rebuild()
+        refreshPermissionHint()
+        refreshOverlayPreview()
     }
 
     private fun buildUi(): ViewGroup {
@@ -168,7 +245,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
             addView(TextView(this@OverlaySettingsActivity).apply {
-                text = "状态条：紧凑文字悬浮窗；桌宠：动画角色跟随 dsh 状态（兼容 Codex 桌宠包）。长按悬浮窗可快速切换。"
+                text = "状态条：紧凑文字悬浮窗；桌宠：动画角色跟随 dsh 状态（兼容 DSH-Go 原生宠物包与旧 Codex 桌宠包）。长按悬浮窗可快速切换。"
                 textSize = 11f
                 setTextColor(Ui.TEXT_MUTED)
                 setPadding(0, dp(6), 0, 0)
@@ -228,13 +305,17 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 })
 
                 val pets = CodexPetStore.scanPets(this@OverlaySettingsActivity)
+                val nativePets = DshGoPetStore.scan(this@OverlaySettingsActivity)
                 val selected = bp.petId()
                 for (pet in pets) {
                     addPetRow(this, pet, pet.id == selected)
                 }
-                if (pets.size <= 1) {
+                for (pet in nativePets) {
+                    addNativePetRow(this, pet, pet.overlayId == selected)
+                }
+                if (pets.size + nativePets.size <= 1) {
                     addView(TextView(this@OverlaySettingsActivity).apply {
-                        text = "目前只有内置默认桌宠。可导入社区桌宠包（awesome-codex-pet / petdex 的 pet.json + spritesheet 格式）。"
+                        text = "目前只有内置默认桌宠。可导入 DSH-Go 原生宠物包（pack.json + 扁平 PNG 的 zip），或到创意工坊挑选。"
                         textSize = 11f
                         setTextColor(Ui.TEXT_MUTED)
                         setPadding(0, 0, 0, dp(4))
@@ -242,7 +323,39 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 }
                 addView(Ui.button(
                     this@OverlaySettingsActivity,
-                    "导入桌宠包（选择含 pet.json 的文件夹）",
+                    "进入宠物创意工坊",
+                    { startActivity(Intent(this@OverlaySettingsActivity, PetWorkshopActivity::class.java)) },
+                    filled = true
+                ), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) })
+                val nativeImportBtn = Ui.button(
+                    this@OverlaySettingsActivity,
+                    if (importingNative) "正在导入 DSH-Go 宠物包…" else "导入 DSH-Go 宠物包（.zip）",
+                    {
+                        if (!importingNative) {
+                            importNativeZip.launch(arrayOf(
+                                "application/zip", "application/x-zip-compressed", "application/octet-stream"
+                            ))
+                        }
+                    },
+                    filled = false
+                )
+                nativeImportBtn.isEnabled = !importingNative
+                addView(nativeImportBtn, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) })
+                addView(TextView(this@OverlaySettingsActivity).apply {
+                    text = "原生包会在安装前完整校验 ZIP、pack.json、PNG 与帧网格；可点宠物创意工坊浏览公开宠物。长按已安装的原生宠物可删除。"
+                    textSize = 11f
+                    setTextColor(Ui.TEXT_MUTED)
+                    setPadding(0, dp(6), 0, 0)
+                })
+                addView(Ui.button(
+                    this@OverlaySettingsActivity,
+                    "导入旧 Codex 桌宠（选择含 pet.json 的文件夹）",
                     { importPet.launch(null) },
                     filled = false
                 ), LinearLayout.LayoutParams(
@@ -262,13 +375,14 @@ class OverlaySettingsActivity : AppCompatActivity() {
                     textSize = 11f
                     setTextColor(Ui.TEXT_MUTED)
                     setPadding(0, dp(8), 0, 0)
+                    lastImportMessage?.let { text = it }
                 }
                 addView(importHint, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ))
                 addView(TextView(this@OverlaySettingsActivity).apply {
-                    text = "也可直接把桌宠包文件夹复制到 /sdcard/Download/DshLauncher/codex-pets/ 下（需含 pet.json 与 spritesheet.webp/.png）。"
+                    text = "旧 Codex 包也可复制到 /sdcard/Download/DshLauncher/codex-pets/ 下（需含 pet.json 与 spritesheet.webp/.png）。DSH-Go 宠物请使用上面的 .zip 导入或创意工坊。"
                     textSize = 11f
                     setTextColor(Ui.TEXT_MUTED)
                     setPadding(0, dp(4), 0, 0)
@@ -573,6 +687,17 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private fun refreshOverlayPreview() {
         val preview = previewView ?: return
         if (bp.overlayStyle() == "pet") {
+            val native = DshGoPetStore.findByOverlayId(this, bp.petId())
+            if (native != null) {
+                val bodyDp = DshGoPetStore.bodyHeightDpForSize(bp.petSize())
+                val sample = "正在分析项目结构并整理下一步修改建议。"
+                val bubble = OverlayText.petBubble(
+                    "running", sample, "tool/call", native.displayName,
+                    bp.showPetName(), bp.showStatus(), bp.showLastText()
+                )
+                preview.showDshGoPet(native, bodyDp, bubble, bp.showPetBubble())
+                return
+            }
             val pets = CodexPetStore.scanPets(this)
             val pet = pets.firstOrNull { it.id == bp.petId() } ?: pets.firstOrNull() ?: CodexPetStore.defaultPet()
             val heightDp = bp.petHeightDp()
@@ -603,7 +728,153 @@ class OverlaySettingsActivity : AppCompatActivity() {
     }
 
     private fun rebuild() {
-        runOnUiThread { setContentView(buildUi()) }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            reloadUi()
+            refreshOverlayPreview()
+        }
+    }
+
+    /** 从 BridgePrefs 和磁盘宠物列表重建 Compose 状态，不重建 Activity 或 View。 */
+    private fun reloadUi() {
+        val old = uiOverlay
+        val selected = bp.petId()
+        val legacy = CodexPetStore.scanPets(this).map { pet ->
+            val meta = listOf(pet.description, pet.author, pet.version).filter { it.isNotBlank() }.joinToString(" · ")
+            OverlayPetRowUi(pet.id, pet.displayName, meta, false)
+        }
+        val native = DshGoPetStore.scan(this).map { pet ->
+            val version = pet.meta?.version?.let { "v$it · " } ?: ""
+            OverlayPetRowUi(pet.overlayId, pet.displayName, "DSH-Go 原生 · ${pet.manifest.author} · ${pet.manifest.license} · ${version}长按或点移除", true)
+        }
+        val voice = bp.ttsEdgeVoice()
+        uiOverlay = OverlaySettingsUiState(
+            activeTab = activeTab,
+            style = bp.overlayStyle(),
+            petSize = bp.petSize(),
+            showPetBubble = bp.showPetBubble(),
+            petTts = bp.petTts(),
+            showPetName = bp.showPetName(),
+            showAmbientBubble = bp.showAmbientBubble(),
+            petFall = bp.petFall(),
+            petCompletionHoldMs = bp.petCompletionHoldMs(),
+            pets = legacy + native,
+            selectedPetId = selected,
+            edgeSnap = bp.edgeSnapEnabled(),
+            overlayEnabled = bp.overlayEnabled(),
+            showStatus = bp.showStatus(),
+            showLastText = bp.showLastText(),
+            hideWhenIdle = bp.hideWhenIdle(),
+            displayModeAuto = bp.displayModeAuto(),
+            displayModeFull = bp.displayModeFull(),
+            soundEnabled = bp.soundEnabled(),
+            notifyEnabled = bp.notifyEnabled(),
+            ttsEngine = bp.ttsEngine(),
+            ttsVoice = voice,
+            ttsVoiceLabel = ttsVoiceNames[voice] ?: voice,
+            idleKeepAliveMinutes = bp.idleKeepAliveMinutes(PowerGovernor.DEFAULT_IDLE_KEEPALIVE_MIN),
+            permissionHint = old.permissionHint, permissionTone = old.permissionTone,
+            importHint = lastImportMessage ?: old.importHint, previewStatus = old.previewStatus, previewTone = old.previewTone,
+            importingNative = importingNative, confirm = old.confirm,
+        )
+    }
+
+    private fun setToggle(key: OverlayToggle, value: Boolean) {
+        var previewChanged = false
+        when (key) {
+            OverlayToggle.PET_BUBBLE -> { bp.setShowPetBubble(value); previewChanged = true }
+            OverlayToggle.PET_TTS -> bp.setPetTts(value)
+            OverlayToggle.PET_NAME -> { bp.setShowPetName(value); previewChanged = true }
+            OverlayToggle.AMBIENT -> bp.setShowAmbientBubble(value)
+            OverlayToggle.PET_FALL -> bp.setPetFall(value)
+            OverlayToggle.EDGE_SNAP -> { bp.setEdgeSnapEnabled(value); previewChanged = true }
+            OverlayToggle.OVERLAY -> {
+                bp.setOverlayEnabled(value)
+                if (value) BridgePrefs(this).resetDismissed()
+            }
+            OverlayToggle.SHOW_STATUS -> { bp.setShowStatus(value); previewChanged = true }
+            OverlayToggle.SHOW_LAST_TEXT -> { bp.setShowLastText(value); previewChanged = true }
+            OverlayToggle.HIDE_IDLE -> bp.setHideWhenIdle(value)
+            OverlayToggle.AUTO_MODE -> { bp.setDisplayModeAuto(value); previewChanged = true }
+            OverlayToggle.FULL_MODE -> { bp.setDisplayModeFull(value); previewChanged = true }
+            OverlayToggle.SOUND -> bp.setSoundEnabled(value)
+            OverlayToggle.NOTIFY -> bp.setNotifyEnabled(value)
+        }
+        reloadUi()
+        if (previewChanged) refreshOverlayPreview()
+    }
+
+    private fun startBridgeService() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 200)
+        StatusBridgeService.resetDismissed(this)
+        StatusBridgeService.start(this)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (Build.VERSION.SDK_INT >= 23 && !pm.isIgnoringBatteryOptimizations(packageName)) {
+            setPermissionHint("⚠ 建议开启“忽略电池优化”，否则后台可能被系统杀死", OverlayTone.WARNING)
+        }
+    }
+
+    private fun removeNativePet(id: String) {
+        val pet = DshGoPetStore.findByOverlayId(this, id) ?: return
+        pendingRemovePetId = id
+        uiOverlay = uiOverlay.copy(confirm = OverlayConfirmUi(
+            OverlayConfirmKind.REMOVE_NATIVE_PET, "移除「${pet.displayName}」？",
+            "将删除应用私有目录里的已导入原生宠物包" + (if (bp.petId() == id) "；当前正在使用，移除后会切回默认桌宠。" else "。"),
+            "移除",
+        ))
+    }
+
+    private fun acceptOverlayConfirm() {
+        val request = uiOverlay.confirm ?: return
+        uiOverlay = uiOverlay.copy(confirm = null)
+        when (request.kind) {
+            OverlayConfirmKind.REMOVE_NATIVE_PET -> {
+                val id = pendingRemovePetId ?: return
+                pendingRemovePetId = null
+                val pet = DshGoPetStore.findByOverlayId(this, id)
+                val wasSelected = bp.petId() == id
+                val ok = DshGoPetStore.delete(this, id)
+                if (wasSelected && ok) bp.setPetId(CodexPetStore.DEFAULT_PET_ID)
+                lastImportMessage = if (ok) "已移除原生宠物：${pet?.displayName ?: id}" else "无法移除：文件可能已经被删除"
+                rebuild()
+            }
+            OverlayConfirmKind.A11Y_FIX -> {
+                val command = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
+                val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("adb", command))
+                setPermissionHint("✓ 命令已复制，电脑执行后再点「一键修复」", OverlayTone.SUCCESS)
+            }
+        }
+    }
+
+    private fun previewTtsVoice() {
+        val v = bp.ttsEdgeVoice()
+        setPreviewStatus("正在合成…", OverlayTone.MUTED)
+        if (!previewBtnUsed) {
+            previewBtnUsed = true
+            EdgeTts.init(this) { text, flush ->
+                runOnUiThread {
+                    setPreviewStatus("在线合成失败，已回退系统引擎播放（检查网络）", OverlayTone.WARNING)
+                    speakFallback(text, flush)
+                }
+            }
+        }
+        EdgeTts.enqueue("你好，这是当前的语音效果。", v, EdgeTts.Mode.FLUSH)
+    }
+
+    private fun setPermissionHint(text: String, tone: OverlayTone) {
+        uiOverlay = uiOverlay.copy(permissionHint = text, permissionTone = tone)
+    }
+
+    private fun setImportHint(text: String?) {
+        lastImportMessage = text
+        uiOverlay = uiOverlay.copy(importHint = text)
+    }
+
+    private fun setPreviewStatus(text: String, tone: OverlayTone) {
+        uiOverlay = uiOverlay.copy(previewStatus = text, previewTone = tone)
     }
 
     private fun addPetRow(container: LinearLayout, pet: CodexPetInfo, selected: Boolean) {
@@ -659,11 +930,106 @@ class OverlaySettingsActivity : AppCompatActivity() {
         ))
     }
 
+    private fun addNativePetRow(container: LinearLayout, pet: DshGoInstalledPet, selected: Boolean) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(7), 0, dp(7))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "DSH-Go 原生桌宠 " + pet.displayName + if (selected) "，使用中" else "，点击使用"
+            setOnClickListener {
+                bp.setPetId(pet.overlayId)
+                rebuild()
+            }
+            setOnLongClickListener {
+                AlertDialog.Builder(this@OverlaySettingsActivity)
+                    .setTitle("移除「" + pet.displayName + "」？")
+                    .setMessage("将删除应用私有目录里的已导入原生宠物包" + (if (selected) "；当前正在使用，移除后会切回默认桌宠。" else "。"))
+                    .setPositiveButton("移除") { _, _ ->
+                        val wasSelected = bp.petId() == pet.overlayId
+                        val ok = DshGoPetStore.delete(this@OverlaySettingsActivity, pet.overlayId)
+                        if (wasSelected && ok) bp.setPetId(CodexPetStore.DEFAULT_PET_ID)
+                        lastImportMessage = if (ok) "已移除原生宠物：" + pet.displayName else "无法移除：文件可能已经被删除"
+                        rebuild()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+                true
+            }
+        }
+        val textWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textWrap.addView(TextView(this).apply {
+            text = pet.displayName
+            textSize = 15f
+            setTextColor(Ui.TEXT_PRIMARY)
+        })
+        textWrap.addView(TextView(this).apply {
+            text = "DSH-Go 原生 · " + pet.manifest.author + " · " + pet.manifest.license + " · " + (pet.meta?.version?.let { "v" + it + " · " } ?: "") + "长按移除"
+            textSize = 11f
+            setTextColor(Ui.TEXT_MUTED)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        row.addView(textWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (selected) {
+            row.addView(TextView(this).apply {
+                text = "✓ 使用中"
+                textSize = 12f
+                setTextColor(Ui.SUCCESS)
+            })
+        }
+        container.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    /** 原生 zip 导入：先抄到私有临时文件（有大小上限），后台严格校验/安装，再回 UI 刷新列表。 */
+    private fun importDshGoFromUri(uri: Uri) {
+        if (importingNative) return
+        importingNative = true
+        lastImportMessage = "正在读取并校验 DSH-Go 宠物包…"
+        rebuild()
+        importExecutor.execute {
+            var temp: File? = null
+            val result = try {
+                temp = File(cacheDir, "dshgo-import-" + UUID.randomUUID().toString() + ".zip")
+                val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法打开所选文件")
+                input.use { src ->
+                    temp.outputStream().use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > DshGoPackageValidator.MAX_ARCHIVE_BYTES) {
+                                throw IllegalStateException("宠物包超过 64 MiB 上限")
+                            }
+                            dst.write(buf, 0, n)
+                        }
+                    }
+                }
+                val pet = DshGoPetStore.installLocalZip(applicationContext, temp)
+                "✓ 已导入「" + pet.displayName + "」。可在桌宠列表中选择，导入的包只保存在应用私有目录。"
+            } catch (e: DshGoPetException) {
+                "导入失败：" + e.message + if (e.hint.isNotBlank()) "。建议：" + e.hint else ""
+            } catch (e: Exception) {
+                "导入失败：" + (e.message ?: "无法读取所选文件")
+            } finally {
+                temp?.delete()
+            }
+            runOnUiThread {
+                importingNative = false
+                lastImportMessage = result
+                if (!isFinishing && !isDestroyed) rebuild()
+            }
+        }
+    }
+
     /** 从 SAF 树导入桌宠包：所选文件夹本身或其一子文件夹含 pet.json 即视为一个桌宠包。 */
     private fun importFromTree(uri: Uri) {
         val root = DocumentFile.fromTreeUri(this, uri)
         if (root == null) {
-            importHint?.text = "无法读取所选文件夹"
+            setImportHint("无法读取所选文件夹")
             return
         }
         val candidates = mutableListOf<DocumentFile>()
@@ -685,12 +1051,14 @@ class OverlaySettingsActivity : AppCompatActivity() {
             }
             imported.add(name)
         }
+        if (imported.isNotEmpty()) lastImportMessage = "已导入旧 Codex 桌宠：" + imported.joinToString("、")
+        else lastImportMessage = "所选文件夹里没有找到 pet.json"
         rebuild()
-        importHint?.text = if (imported.isNotEmpty()) {
+        setImportHint(if (imported.isNotEmpty()) {
             "已导入：${imported.joinToString("、")}"
         } else {
             "未找到含 pet.json 的桌宠包"
-        }
+        })
     }
 
     private fun copyDocFile(src: DocumentFile, dst: File) {
@@ -767,15 +1135,13 @@ class OverlaySettingsActivity : AppCompatActivity() {
             a11yFresh -> "✓ 无障碍通道已连接"
             else -> "⚠ 无障碍已开启但未连接（可点下方「一键修复」，或到系统设置关闭再打开）"
         }
-        permissionHint?.text = "$overlayPart\n$a11yPart"
-        permissionHint?.setTextColor(
-            when {
-                !can -> Ui.WARNING
-                a11yEnabled && !a11yFresh -> Ui.WARNING
-                can || a11yFresh -> Ui.SUCCESS
-                else -> Ui.TEXT_MUTED
-            }
-        )
+        val tone = when {
+            !can -> OverlayTone.WARNING
+            a11yEnabled && !a11yFresh -> OverlayTone.WARNING
+            can || a11yFresh -> OverlayTone.SUCCESS
+            else -> OverlayTone.MUTED
+        }
+        setPermissionHint("$overlayPart\n$a11yPart", tone)
     }
 
     /**
@@ -791,42 +1157,28 @@ class OverlaySettingsActivity : AppCompatActivity() {
             false
         }
         if (granted) {
-            permissionHint?.text = "正在重置无障碍服务…"
-            permissionHint?.setTextColor(Ui.TEXT_MUTED)
+            setPermissionHint("正在重置无障碍服务…", OverlayTone.MUTED)
             Thread {
                 val ok = KeepAliveAccessibilityService.repairViaSecureSettings(this)
                 runOnUiThread {
                     if (ok) {
-                        permissionHint?.text = "✓ 已重置无障碍服务，系统将在数秒内重新连接；若悬浮窗仍未出现请稍候或重启应用"
-                        permissionHint?.setTextColor(Ui.SUCCESS)
+                        setPermissionHint("✓ 已重置无障碍服务，系统将在数秒内重新连接；若悬浮窗仍未出现请稍候或重启应用", OverlayTone.SUCCESS)
                     } else {
-                        permissionHint?.text = "⚠ 重置失败，请到系统无障碍设置手动关闭再打开"
-                        permissionHint?.setTextColor(Ui.WARNING)
+                        setPermissionHint("⚠ 重置失败，请到系统无障碍设置手动关闭再打开", OverlayTone.WARNING)
                     }
                 }
             }.start()
         } else {
-            AlertDialog.Builder(this)
-                .setTitle("一键修复需要一次授权")
-                .setMessage(
-                    "修复原理：把本应用的无障碍服务从系统设置中摘除再写回，强制系统重新绑定。\n\n" +
-                        "需要电脑执行一次 adb 授权（永久有效）：\n" +
-                        "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n\n" +
-                        "未授权也可手动修复：到系统无障碍设置把本服务关闭再打开。"
-                )
-                .setPositiveButton("复制命令") { _, _ ->
-                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    cb.setPrimaryClip(android.content.ClipData.newPlainText(
-                        "adb", "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
-                    ))
-                    permissionHint?.text = "✓ 命令已复制，电脑执行后再点「一键修复」"
-                    permissionHint?.setTextColor(Ui.SUCCESS)
-                }
-                .setNeutralButton("打开无障碍设置") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-                .setNegativeButton("取消", null)
-                .show()
+            uiOverlay = uiOverlay.copy(confirm = OverlayConfirmUi(
+                OverlayConfirmKind.A11Y_FIX,
+                "一键修复需要一次授权",
+                "修复原理：把本应用的无障碍服务从系统设置中摘除再写回，强制系统重新绑定。\n\n" +
+                    "需要电脑执行一次 adb 授权（永久有效）：\n" +
+                    "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n\n" +
+                    "未授权也可手动修复：到系统无障碍设置把本服务关闭再打开。",
+                "复制命令",
+                "打开无障碍设置",
+            ))
         }
     }
 
@@ -855,17 +1207,21 @@ class OverlaySettingsActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         } else {
-            permissionHint?.text = "✓ 已忽略电池优化"
-            permissionHint?.setTextColor(Ui.SUCCESS)
+            setPermissionHint("✓ 已忽略电池优化", OverlayTone.SUCCESS)
         }
     }
 
     /** 把 [previewStatus] 写进当前 hint 视图（rebuild 后视图换了也要回填）。 */
     private fun applyPreviewStatus() {
         val (text, color) = previewStatus ?: return
-        val tv = previewHint ?: return
-        tv.text = text
-        tv.setTextColor(color)
+        val tone = when (color) {
+            Ui.SUCCESS -> OverlayTone.SUCCESS
+            Ui.WARNING -> OverlayTone.WARNING
+            Ui.BRAND -> OverlayTone.ACCENT
+            Ui.DANGER -> OverlayTone.ERROR
+            else -> OverlayTone.MUTED
+        }
+        uiOverlay = uiOverlay.copy(previewStatus = text, previewTone = tone)
     }
 
     /**
@@ -899,6 +1255,8 @@ class OverlaySettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionHint()
+        // 从创意工坊返回后刷新已安装宠物列表与预览；首次进入由 onCreate 构建。
+        if (resumedOnce) rebuild() else resumedOnce = true
     }
 
     override fun onDestroy() {
@@ -914,6 +1272,7 @@ class OverlaySettingsActivity : AppCompatActivity() {
         previewView = null
         previewAtlas = null
         previewAtlasKey = null
+        importExecutor.shutdownNow()
         super.onDestroy()
     }
 

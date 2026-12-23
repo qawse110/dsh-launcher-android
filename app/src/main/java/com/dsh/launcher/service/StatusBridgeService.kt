@@ -70,6 +70,11 @@ class StatusBridgeService : Service() {
         startForeground(NOTIFICATION_ID, buildForegroundNotification("正在连接 dsh…"))
         writeHeartbeat("service", "started", "started", force = true)
         scheduleWatchdog(this)
+        // 系统重建常驻状态服务时，若 DSH 期望运行且已开启 Magpie 接入，则恢复网关。
+        if (Supervisor.desiredRunning(this) && MagpieDshIntegration.isEnabled(this)) {
+            val app = applicationContext
+            Thread({ runCatching { MagpieDshIntegration.startForDsh(app) } }, "magpie-bridge-resume").apply { isDaemon = true; start() }
+        }
         if (thread == null) {
             thread = Thread({ pollLoop() }, "dsh-status-bridge")
             thread?.start()
@@ -376,4 +381,3 @@ class StatusBridgeService : Service() {
         }
     }
 }
-

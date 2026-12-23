@@ -8,6 +8,8 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.dsh.launcher.pet.dshgo.DshGoInstalledPet
+import com.dsh.launcher.pet.dshgo.DshGoPetView
 
 /**
  * 设置页内的悬浮窗外观预览：复用真实的配色/文本规则和 Codex 精灵图，但不创建系统悬浮窗，
@@ -114,6 +116,7 @@ class OverlayPreviewView(context: Context) : FrameLayout(context) {
 
     private fun stopPetAnimations(view: View) {
         if (view is PetOverlayView) view.stop()
+        if (view is DshGoPetView) view.stop()
         if (view is android.view.ViewGroup) {
             for (i in 0 until view.childCount) stopPetAnimations(view.getChildAt(i))
         }
@@ -126,4 +129,49 @@ class OverlayPreviewView(context: Context) : FrameLayout(context) {
     }
 
     private fun dp(v: Int): Int = (v * density).toInt().coerceAtLeast(if (v > 0) 1 else 0)
+
+    /** DSH-Go 原生宠物预览：与悬浮窗共用 DshGoPetView 的帧时长/尺寸/命中渲染代码。 */
+    fun showDshGoPet(
+        installed: DshGoInstalledPet?,
+        bodyDp: Int,
+        bubbleText: String,
+        showBubble: Boolean,
+    ) {
+        stopAndClear()
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        if (showBubble && bubbleText.isNotBlank()) {
+            val bubble = TextView(context).apply {
+                text = bubbleText
+                textSize = 12f
+                setTextColor(0xFFF2F5FA.toInt())
+                includeFontPadding = false
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = minOf((resources.displayMetrics.widthPixels * 0.72f).toInt(), dp(250))
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = OverlayStyle.roundedDrawable(0xE0101722.toInt(), 12, density, dp(1), 0x556C8CFF.toInt())
+            }
+            column.addView(bubble, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            })
+        }
+        if (installed != null) {
+            val sprite = DshGoPetView(context, installed, bodyDp)
+            column.addView(sprite, LinearLayout.LayoutParams(sprite.metrics.widthPx, sprite.metrics.heightPx))
+            sprite.onForceIdle()
+            contentDescription = "DSH-Go 桌宠预览：" + installed.displayName + if (showBubble) "，" + bubbleText.ifBlank { "已关闭状态气泡" } else "，已关闭状态气泡"
+        } else {
+            column.addView(TextView(context).apply {
+                text = "桌宠资源暂不可用"
+                textSize = 12.5f
+                setTextColor(0xFFFF9A9A.toInt())
+                setPadding(dp(8), dp(12), dp(8), dp(12))
+            })
+            contentDescription = "桌宠预览不可用"
+        }
+        addView(column, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }
 }

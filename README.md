@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.25.0**（versionCode 320）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.26.0**（versionCode 321）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
 
@@ -20,7 +20,8 @@
 - [桌宠模式（兼容 Codex 桌宠）](#桌宠模式兼容-codex-桌宠)
 - [实机验证](#实机验证)
 - [已知限制](#已知限制)
-- [设置中在线安装与更新 Magpie](#设置中在线安装与更新-magpie未发布非-dsh-插件)
+- [设置中的 Magpie：在线安装与可选 DSH 接入](#设置中的-magpie在线安装与可选-dsh-接入)
+- [Miuix 全界面迁移（当前源码）](#miuix-全界面迁移当前源码)
 - [文档索引](#文档索引)
 - [发布](#发布)
 
@@ -34,7 +35,7 @@
 | **运行时** | 内置 Node **24.24.0** aarch64（Termux nodejs-lts 重建、含 `node:sqlite`）+ Termux bash/coreutils/apt；显式配置 CA bundle 供 Node OpenSSL 4 使用 |
 | **安装** | 官方 npm 安装/更新 `@deepseek-ai/dsh` + `dsh plugin` 装配内置插件（非源码克隆）；首次安装前可勾选经验证的在线预装插件（默认不选，在线获取而不进入 APK）；Magpie 不随首装、不写入 APK，改在启动器「设置」主动在线安装与更新 |
 | **启动** | 打开即自动引导（解压→安装→适配→启动 web）；本机 Android 11 arm64 实测首次冷启动约 18–21 秒，就绪自动进 WebUI；启动后再次返回应用秒开 |
-| **启动器 UI** | 状态优先的深色工作台：紧凑品牌页头 + 在线徽标、单一主 CTA、6 张带线性图标的轻量磁贴、实时进度内嵌面板与可读的运行环境健康胶囊 |
+| **启动器 UI** | 状态优先工作台，原生页面统一采用 [Miuix](https://github.com/compose-miuix-ui/miuix) 风格：跟随系统浅/深色与壁纸取色（旧系统回退品牌色）、单一主 CTA、快捷工具、实时进度与运行环境健康胶囊；终端/WebView 等专用视图保留专用实现 |
 | **界面** | 内嵌 WebView（Chromium）；0.3 的进程级 token 从 `logs/web.log` 提取并用于首次认证换持久 cookie；服务就绪探测接受 HTTP 401；加载时显示品牌连接页，失败显示可重试/返回启动器的错误卡；重试重新换取入口令牌，渲染进程异常可自动重建页面；网页附件/图片输入接入系统文件选择器 |
 | **语音** | 双 TTS：系统引擎（离线）/ Edge 在线语音（微软神经音色，零依赖实现） |
 | **悬浮窗** | 状态条 + 桌宠动画双样式；普通服务 + 无障碍双通道保活 |
@@ -153,18 +154,25 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 | `sandbox-windows-acl` 布局断言崩溃 | 正则禁用 STARTUPINFOW/PROCESS_INFORMATION 断言 |
 | WebView 无限 `connection lost` 重连 | `AbortSignal.timeout` polyfill——**按需注入**：仅当 dist 内 bundle 确实引用该 API 才写 `index.html`（rc.2 前端无消费者，自动跳过） |
 
-## 设置中在线安装与更新 Magpie（未发布，非 DSH 插件）
+## 设置中的 Magpie：在线安装与可选 DSH 接入
 
 Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或自动写入内置环境。首装页仍只选择第三方 DSH 插件；旧 prefs 中残留的 `magpie` 待安装 id 由编解码器丢弃。用户在原生「启动器 → 设置」按需从 Magpie 官方更新源在线安装或更新，新装与更新都需要网络。
 
+- **可选 DSH 接入（默认关闭，使用官方适配器）**：在「设置 → 接入 DSH」显式开启，开启前只读确认 Magpie 的官方 CLI 包含 DSH 适配能力并确实发现设备的 DSH profile。启动器只在 Magpie 子进程环境补 `DSH_HOME=<filesDir>/.dsh` 和真实 CLI 的 PATH；Magpie 自己的 HOME/登录状态保持原地。随后在 Magpie 配置网页的 **Agents → DeepSeek Harness** 由用户选模型；Magpie 负责写入/同步 DSH 的 provider 路由、模型列表、默认模型，并把生成的本地网关访问凭据存到 DSH 私有目录。启动器不直接编辑 DSH 的 `cordis.patch.yml`/凭据，也不读取、保存或打印 Magpie 的厂商 API Key。不要手工照抄旧版配置格式；DSH 版本升级由官方适配器判断。
+- **网关托管与失败边界**：开启后，普通启动、快速启动、已运行 DSH 时开启以及保活服务重建都会先尝试启动/确认 Magpie 回环网关，再允许 DSH 开始请求；配置网页与 DSH 接入共用同一个 `MagpieWebLauncher` 服务进程，不重复启动。健康必须同时有存活进程（若为自有）与 `GET /api/hello` 返回 `name=magpie`；端口来自 Magpie 的只读配置（默认 3425），不写死。启动器只结束自己拥有的进程，复用的外部实例不杀；自有进程意外退出时按有限退避恢复，连续失败显示原因。开启/准备失败不阻断 DSH 自带直连模型，也绝不把 Magpie 请求静默改发别的厂商。
+- **切换、恢复与关闭**：Magpie 写在 DSH 的新模型选择面向新会话；已有会话保留日志里记录的模型，不会自动重启或改会话。模型字段、推理等级、协议、压缩模型的选择及断开恢复均由 Magpie 适配器负责。关闭接入前先运行官方 `magpie dsh disconnect` 并确认成功，再停止启动器拥有的网关；无法确认时保持开启并提示重试，避免留下指向空网关的 DSH。显式停止 DSH 只退出自有 Magpie，不改写 Magpie 在 DSH 里保存的路由。再次启动 DSH 会在开启状态下重新准备网关。尚未在 Magpie 选过模型时，官方 `disconnect` 的已断开分支是无操作并正常返回。
+- **接入验证边界**：实现可验证官方识别、网关身份/单实例/停启与失败提示；真正“模型经 Magpie 成功返回”还需用户在 Magpie 登录/配置至少一个可用模型并在 Agents 选中它，不能把“已识别”当成“已转发成功”。上游各厂商的工具、图片、推理兼容性由 Magpie 和所选模型实际支持决定。
+- **本轮接入实现验证（当前源码，2026-12-22）**：全量 JVM **27 个测试类、199/199**，failures=0、errors=0、skipped=0。新增 `MagpieDshManagerTest` 7 项，用假子进程和真实回环 HTTP 服务器覆盖单实例复用、健康外部实例不被停止接口终止、非 Magpie HTTP 服务拒绝、三个退避档耗尽的有限恢复、默认关闭、网关检查失败或官方断开未确认时保留开启意图且不停止网关；`MagpieDshIntegrationContractTest` 5 项、`MagpieWebLogicTest` 6 项、`MagpieOnlineUpdateTest` 13 项保持通过，`TermuxEnvTest` 5 项含网页 key 不进入 DSH exports 的隔离断言。最终 Debug APK **82,824,530 bytes**，SHA-256 `2f60d75a9c28039b962f2c7e2f56e793b4795d1c928f40e4ea4395bf677a728f`；覆盖安装到真机并回读哈希一致，启动后确认默认关闭状态没有启动 Magpie 子进程。真实模型转发不在本轮已验证范围：当时没有在 Magpie 登录或配置可用模型、也没有在 Agents 中选定一个模型；不能把网关识别和进程验收等同于实际返回。
+- **本轮真机生命周期实测（Android 11 / arm64，Magpie 0.1.7070，DSH 0.3.0-rc.4）**：设置页显式开启后，官方 CLI 只读识别到 DSH profile；启动器只读 Magpie settings 取得实际网关端口，以随机回环网页端口启动单个自有 Magpie，`/api/hello` 返回 `name=magpie`；DSH 运行期间复用同一进程。显式停止 DSH 后自有 Magpie 退出；重新启动时只出现一个新生网关并恢复健康。界面重建/重新打开应用时已开启的意图可恢复网关。关闭接入时先执行官方 `magpie dsh disconnect`；本机未选模型时该命令的已断开分支返回成功，随后自有 Magpie 退出、持久化意图为关闭、DSH 自己的服务仍在，Magpie 生成的 `.env` 不存在，DSH 的路由补丁与启用前备份同哈希。官方适配器与 DSH 运行过程会维护自己的 DSH 私有凭据，其内容不属于启动器写入或验收范围。真机未强制杀死一个运行中的 Magpie 来验收崩溃重试，该有限退避分支由上述 JVM 假进程测试覆盖；未触发真实厂商请求。
+- **以下为 v4.25.0 的安装器与历史实测**：其中“未接入 DSH”“仅打开配置页才启动”等描述属于该版本当时状态，不能作为当前可选接入的边界。
 - **入口与交互**：启动器主屏快捷工具「设置」→ `SettingsActivity`。进入/恢复时后台只检查官方元数据（内存缓存60秒），不下载二进制；显式「检查更新」强制重新获取元数据。未安装显示「未安装 · 可在线安装 vX」及「在线安装 Magpie」；已安装保留「打开配置网页」，若本地可执行 SHA-256/大小与最新版不同则显示「可更新至 vX」和「更新至 vX」；相同显示「已是最新 vX」。下载期间显示进度百分比与 MiB，禁用重复动作；失败保留原版本与打开配置能力并允许重试。检查/限流/离线等错误脱敏，不将原始 URL、查询、响应体或异常文本直接给界面。
 - **官方在线来源**：首选上游官方更新源 `https://usemagpie.ai/api/latest`，读取 `version` 与 `assets.magpie-cli-android-arm64` 的 `url`、`size`、`sha256`（及可选 GitHub `github` 备用 URL）；官方源失败时回退 `https://api.github.com/repos/yetone/magpie/releases/latest` 的稳定 Release、精确资产名、`size` 与 `digest:sha256:…`。拒绝草稿/预发布、非法版本、缺失或不完整摘要、异常大小（上限384MiB）、不受信任的地址；版本/摘要不写死，随官方元数据更新。
 - **下载与校验**：`MagpieInstaller` 使用 OkHttp 对官方资产流式写入内置 Termux `bin/.magpie.download`，声明大小上限与最终长度必须完全等于元数据、SHA-256 必须等于官方摘要（不忽略 `sha256` 字段、不信任 HTTP 长度替代完整校验）。每个网络请求及重定向都经网络安全拦截器验证：只允许 HTTPS 端口443，host 仅 `usemagpie.ai`、`github.com`、`*.githubusercontent.com`；违规立刻中止并清理临时文件。下载完成并设可执行后才替换 `files/termux/usr/bin/magpie`；失败/截断/超长/摘要不符不会触碰已有可执行。默认首选官方站点的 HTTPS 资产；GitHub 备用地址只在首选连接/状态失败时尝试。
 - **保留旧版与已最新短路**：新装在确认校验/执行权限后换入目标；更新先把旧可执行改名为 `.magpie.previous` 再换入新版，失败删除新/半成品并恢复旧版；旧备份残留时先恢复或清理。最终成功删除备份与临时文件。若本地文件大小与 SHA-256 已是官方最新，直接返回并清理陈旧临时文件，不发起二进制下载/不改写。已装状态每次从磁盘文件事实判断，不依赖启动器记忆的版本。
-- **仅按需启动且只绑定回环**：仍只在用户点「打开配置网页」后 `MagpieWebLauncher` 才运行 `magpie web --no-open --addr 127.0.0.1:<临时空闲端口>`；随机 `MAGPIE_WEB_KEY` 只用 SecureRandom、内存与本进程环境，不放命令行/Intent/偏好/日志/报告；存活会话复用同PID。更新不会强杀正在运行的旧 Magpie 进程；界面明确提示重启配置服务/旧进程退出后使用新版，新启动使用磁盘上的新版。
+- **v4.25.0 的按需启动实现（历史）**：当时只在用户点「打开配置网页」后才运行 `magpie web --no-open --addr 127.0.0.1:<临时空闲端口>`。当前同样只绑定回环并保留随机 `MAGPIE_WEB_KEY` 仅由 SecureRandom、内存和子进程环境使用、不进命令行/Intent/偏好/日志的约束；用户显式开启 DSH 接入后，网关可由启动器随 DSH 托管启动。更新不强杀存活的旧 Magpie 进程，新启动使用磁盘新版。
 - **配置页与站点清理边界**：`MagpieConfigActivity` 启用 JavaScript/DOM Storage，禁用文件/内容访问，只允许回环 HTTP URL，失败可重试；离开按本轮回环 origin 清理 Cookie、DOM Storage、历史、表单与缓存。旧 v0.1.7042 实测运行期间 WebView 会把运行时 key 写到应用私有站点 Cookie，因此不声称配置期间仅内存；旧版真实返回后完整 `app_webview` ASCII/UTF-16LE key 命中0，但 LevelDB 日志可暂留非敏感端口串，不声称所有站点字节物理擦除。**本轮未在 v0.1.7063 重做运行时 key 落盘/清理扫描，该隐私结论只属于旧版历史实测，不冒充新版结果。**
-- **最终构建与审计（最终源码，2026-12-22）**：`ANDROID_HOME=D:/android-sdk ./gradlew.bat clean :app:testDebugUnitTest :app:assembleDebug` 在10:54:51Z开始、10:55:38Z结束，**BUILD SUCCESSFUL in 46s**；合并测试XML **167/167**，failures=0、errors=0、skipped=0；其中聚焦 `MagpieOnlineUpdateTest` 13/13、`MagpieWebLogicTest` 6/6、`OptionalEnvironmentTest` 4/4（共23）。覆盖官方feed有效/缺摘要/坏摘要/异常大小/非法版本/不安全URL、GitHub备用元数据、HTTPS443官方主机白名单与仿冒域拒绝、流式新装、更新成功、已最新不读流、摘要/截断/超长失败保留旧版、恢复中断备份、脱敏错误。
-- **最终 APK**：Debug **82,475,079 bytes**，SHA-256 `92345174794493ffd30d8ee87892a668e18164230d33e072a143bfe437dd2bf8`；安装到手机后分区回读哈希一致。`zipfile` 核对1044条目，`assets/optional-tools/` 只剩 [MIT许可证](app/src/main/assets/optional-tools/magpie-LICENSE.txt)（1,063 bytes，与仓库逐字节一致）；**不存在 `.gzpack` 或任何随包 Magpie 二进制**。旧随包 gzip 44,921,376B 已删除；Debug APK 由旧128,534,520B降为82,475,079B（减少46,059,441B）。`git diff --check` 退出0。
+- **v4.25.0 最终构建与审计（该版本历史源码，2026-12-22）**：`ANDROID_HOME=D:/android-sdk ./gradlew.bat clean :app:testDebugUnitTest :app:assembleDebug` 在10:54:51Z开始、10:55:38Z结束，**BUILD SUCCESSFUL in 46s**；合并测试XML **167/167**，failures=0、errors=0、skipped=0；其中聚焦 `MagpieOnlineUpdateTest` 13/13、`MagpieWebLogicTest` 6/6、`OptionalEnvironmentTest` 4/4（共23）。覆盖官方feed有效/缺摘要/坏摘要/异常大小/非法版本/不安全URL、GitHub备用元数据、HTTPS443官方主机白名单与仿冒域拒绝、流式新装、更新成功、已最新不读流、摘要/截断/超长失败保留旧版、恢复中断备份、脱敏错误。
+- **v4.25.0 最终 APK**：Debug **82,475,079 bytes**，SHA-256 `92345174794493ffd30d8ee87892a668e18164230d33e072a143bfe437dd2bf8`；安装到手机后分区回读哈希一致。`zipfile` 核对1044条目，`assets/optional-tools/` 只剩 [MIT许可证](app/src/main/assets/optional-tools/magpie-LICENSE.txt)（1,063 bytes，与仓库逐字节一致）；**不存在 `.gzpack` 或任何随包 Magpie 二进制**。旧随包 gzip 44,921,376B 已删除；Debug APK 由旧128,534,520B降为82,475,079B（减少46,059,441B）。`git diff --check` 退出0。
 - **官方源实测（运行时选择，不是写死值）**：官方 feed 返回 `version=0.1.7063`；所选 `magpie-cli-android-arm64` `size=107,938,088`、`sha256=4c7f5e6e7f033ae8389c7eac8776eb320a6f6ebdb5231e322b2543a834adf160`；资产首选 `https://usemagpie.ai/files/v0.1.7063/magpie-cli-android-arm64`，官方源同时提供 GitHub 备用地址。当前首选官方站点资产在手机用 `curl -r 0-1023 -L` 实测 HTTP206、1024 bytes。没有在代码/报告记录签名 query。上游 feed 的 `signed` 字段未另外做密码学验签，安装依据为官方 HTTPS来源元数据 + 大小/SHA-256复核。
 - **真机实测 A（最终 APK `923451…2bf8`，保留旧 CLI 的真实在线更新）**：SHARP 803SH／Android 11／arm64。`adb install -r` 后设备APK哈希一致，旧 `files/termux/usr/bin/magpie` 仍是 v0.1.7042（`-rwx--x--x`、107,675,944B、SHA-256 `a30b…001c`）。从原生主界面真实触摸「设置」磁贴，6秒内显示「已安装 · 可更新至 v0.1.7063」及102.9MiB；滚动到真实按钮 bounds `[108,1417][972,1561]` 后触摸中心 `(540,1489)`。进度截图可见正在更新至v0.1.7063、4%（5.0/102.9MiB）并提示完成后校验SHA-256；下载/校验完成后UI显示「已安装 · 已是最新 v0.1.7063」及已通过大小/SHA-256校验。设备文件最终 `-rwx--x--x`、**107,938,088B**、**SHA-256 `4c7f…f160`**，`magpie --version` 输出 **`magpie 0.1.7063`**；`.magpie.download` 与 `.magpie.previous` 均不存在，设备APK回读哈希仍为最终哈希。
 - **新版配置服务实测**：更新成功后真实触摸「打开配置网页」进入 `MagpieConfigActivity`，仅1个 Magpie 进程 PID4608（父进程2759），参数 `magpie web --no-open --addr 127.0.0.1:33427`；运行中 `/proc/4608/exe` 回读 SHA-256 正是新版 `4c7f…f160`，fd对应监听 inode 映射 `127.0.0.1:3425` 与 `127.0.0.1:33427`（均为 `0100007F` 回环 LISTEN）。截图 `online-config-page.png` 实际显示 Magpie「v0.1.7063 更新内容」，关闭更新说明后 `online-config-provider.png` 显示供应商页（搜索供应商、自定义供应商、Kimi Code等真实配置UI）；未输入账号或模型密钥。
@@ -172,6 +180,17 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **显式检查更新实测**：新装成功后滚动露出按钮 `[108,1417][972,1561]`，真实触摸中心 `(540,1489)`；界面先显示正在检查官方更新，随后「已安装 · 已是最新 v0.1.7063」。设备二进制 mtime仍19:05、大小/摘要不变，无 `.magpie.download`，无 Magpie 进程。
 - **网络诊断（前一轮非最终 APK）**：最初直连 GitHub 单个 Release 资产时手机连接/读取超时，旧 v0.1.7042 被保留且 `.magpie.download`/`.magpie.previous` 均不存在（失败安全实测）。手机对 GitHub API 与 usemagpie.ai 的 HTTPS 可达，对 github.com 的资产探测超时；随后最终实现改用上游官方 feed 与站点资产并完成 A/B。GitHub 回退路径仅有单测/主机元数据依据，本轮真机未实际走回退成功，不声称其在该手机网络可用。
 - **边界**：已验证最终APK在线安装、在线更新、显式检查更新不重复写、失败保留旧版、新版配置页真实加载与仅回环监听。未验证/未做：Magpie 登录、供应商API Key输入、模型配置保存、实际网关转发；Android 13+保活与完整软键盘流程；v0.1.7063运行时key落盘与退出清理重测。安全整改的 Support 登录与平台/fork回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
+
+
+## Miuix 全界面迁移（当前源码）
+
+原生启动器页面已从手写 Android View 迁移到 [Miuix 0.7.2](https://github.com/compose-miuix-ui/miuix)（Apache-2.0，Compose Multiplatform）。选择该稳定聚合版本是因为上游最新 0.9.5-rc06 需要 Kotlin 2.5 / Compose 1.13；本仓库当前 AGP 9.0 内置 Kotlin 2.2.10 与其元数据不兼容。版本固定为 `top.yukonga.miuix.kmp:miuix:0.7.2`，并启用 Kotlin Compose 编译器插件 2.2.10。
+
+- **覆盖范围**：主界面、设置、预装选择、插件管理、控制台、悬浮窗/桌宠设置、宠物创意工坊均使用 Miuix 页面骨架、卡片、按钮、开关、输入框、状态徽标、进度条和确认弹窗。主界面、控制台、插件、悬浮窗设置和工坊把业务状态投影为不可变 Compose 状态；Activity 仍负责服务、安装、CLI、配置与生命周期。
+- **专用视图保留**：DSH Web 页面本体、TerminalView/PTY 与桌宠绘制不迁移；WebView 与终端只用 Miuix 重新承载外壳（加载/错误卡、标题/状态、工具栏和快捷键条），通过 `AndroidView` 复用原实例，避免破坏会话、键盘、返回手势和输入语义。
+- **主题**：跟随系统浅/深色。Android 12+ 使用系统壁纸动态色；旧系统回退到品牌蓝种子的可读色板。不再让旧 Material 组件伪装成 Miuix，也不通过仅改颜色来冒充迁移。
+- **验证（当前源码，2026-12-22）**：全量 JVM `:app:testDebugUnitTest` 为 27 个测试类、**199/199**，failures=0、errors=0、skipped=0；`:app:testDebugUnitTest :app:assembleDebug` BUILD SUCCESSFUL。Debug APK **92,007,544 bytes**，SHA-256 `d846c8a099676c0341cf54e39a4c84042106cb36f18c8fd38e96caf165b17c56`；`adb install -r` 成功并覆盖安装到 Android 11 arm64 真机。
+- **真机检查**：浅色下主界面自动启动并进入 WebUI，返回后可正常打开设置、控制台、插件管理、悬浮窗/桌宠、宠物创意工坊；控制台执行 `echo` 得到退出码 0；工坊加载 137 个公开条目并渲染预览；悬浮窗样式测试后恢复状态条；深色下主界面、悬浮窗设置与终端渲染正常；终端“更多”菜单弹出 Miuix 选项卡。未执行真实 LLM 模型转发，也没有把工坊条目下载安装作为验收。
 
 ## v4.25.0 Magpie 在线安装与更新（versionCode 320）
 

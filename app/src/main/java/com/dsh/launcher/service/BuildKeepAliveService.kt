@@ -29,6 +29,11 @@ class BuildKeepAliveService : Service() {
                 if (running) "dsh 正在后台运行，点击可进入管理" else "正在构建 DeepSeek Harness，请稍候…"
             )
         )
+        // 服务被系统重建时恢复可选 Magpie 托管；只在期望 DSH 运行且用户已开启接入时。
+        if (running && MagpieDshIntegration.isEnabled(this)) {
+            val app = applicationContext
+            Thread({ runCatching { MagpieDshIntegration.startForDsh(app) } }, "magpie-service-resume").apply { isDaemon = true; start() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -89,8 +94,9 @@ class BuildKeepAliveService : Service() {
         }
 
         fun markStopped(context: Context) {
+            // 显式停止 DSH 总要释放启动器拥有的网关；外部启动的 Magpie 不受影响。
+            MagpieWebLauncher.onDshStopped()
             Supervisor.setDesiredRunning(context, false)
         }
     }
 }
-

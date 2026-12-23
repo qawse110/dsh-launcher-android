@@ -1,0 +1,227 @@
+package com.dsh.launcher.ui.miuix.components
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dsh.launcher.ui.PluginManagerUiState
+import com.dsh.launcher.ui.PluginRowAction
+import com.dsh.launcher.ui.PluginRowUi
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** 插件与扩展页的 Miuix 呈现；所有安装/修复动作仍回调 Activity 现有实现。 */
+@Composable
+internal fun MiuixPluginManagerScreen(
+    state: PluginManagerUiState,
+    repoInput: String,
+    onRepoChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onBootstrap: () -> Unit,
+    onReset: () -> Unit,
+    onRewire: () -> Unit,
+    onRestart: () -> Unit,
+    onBundledAction: (String, PluginRowAction) -> Unit,
+    onPresetRewire: () -> Unit,
+    onUninstall: (String) -> Unit,
+    onInstallRepo: () -> Unit,
+    onToggleLog: () -> Unit,
+    onCopyLog: () -> Unit,
+    onAcceptDialog: () -> Unit,
+    onDismissDialog: () -> Unit,
+) {
+    MiuixPage(
+        title = "插件与扩展",
+        onBack = onBack,
+        actions = {
+            TextButton("刷新", onClick = onRefresh, enabled = !state.busy)
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusPill(if (state.serviceUp) "dsh 运行中" else "dsh 已停止", if (state.serviceUp) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.width(10.dp))
+                Text("内置随包校验 · 在线安装走官方 dsh plugin", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            if (state.busy || state.loading) ProgressLine(null, Modifier.padding(horizontal = 20.dp))
+            if (!state.ready) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    PageIntro("插件", "先准备运行环境", "自动安装会解压内置 Node、在线获取 DSH、装配五个内置组件并启动服务，全程需联网。完成后这里会显示组件健康状态。")
+                    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(18.dp)) {
+                        StatusPill("尚未安装", MiuixTheme.colorScheme.error)
+                        Text("插件源与 DSH 尚未就绪", modifier = Modifier.padding(top = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(12.dp))
+                        PrimaryButton("自动安装并启动", onBootstrap, enabled = !state.busy)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item { PluginOverview(state, onReset, onRewire, onRestart) }
+                    item { SectionTitle("内置组件 · ${state.bundledCount} 个") }
+                    if (state.loading) {
+                        item { StatusLine("正在扫描目录、包元数据、装配状态与内置源…") }
+                    } else {
+                        items(state.builtins, key = { it.id }) { row ->
+                            PluginCard(row) { onBundledAction(row.id, row.action) }
+                        }
+                    }
+                    item { SectionTitle("路由预设 · 内置") }
+                    item {
+                        PluginCard(
+                            PluginRowUi("preset", "路由预设", "router-spec / router-standard 与当前 DSH profile 的装配状态", "preset", if (state.presetOk) "已安装" else "待装配", if (state.presetOk) PluginRowAction.NONE else PluginRowAction.WIRE),
+                        ) { onPresetRewire() }
+                    }
+                    item { SectionTitle("已安装的在线扩展 · ${state.extraCount} 个") }
+                    if (state.extras.isEmpty()) {
+                        item { StatusLine("还没有在线扩展。可以从下方安装，或在首次安装时选择预装插件。") }
+                    } else {
+                        items(state.extras, key = { it.id }) { row -> PluginCard(row) { onUninstall(row.id) } }
+                    }
+                    item { InstallRepoCard(repoInput, state.busy, onRepoChange, onInstallRepo) }
+                    item { Spacer(Modifier.height(8.dp)) }
+                }
+            }
+            PluginLogCard(state, onToggleLog, onCopyLog)
+        }
+    }
+    state.dialog?.let { dialog ->
+        MiuixConfirmDialog(
+            show = true, title = dialog.title, message = dialog.message, confirmText = dialog.confirmText,
+            onDismiss = onDismissDialog, onConfirm = onAcceptDialog,
+        )
+    }
+}
+
+@Composable
+private fun PluginOverview(
+    state: PluginManagerUiState,
+    onReset: () -> Unit,
+    onRewire: () -> Unit,
+    onRestart: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (state.issues.isEmpty()) "全部正常" else "发现 ${state.issues.size} 项需要处理", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (state.issues.isEmpty()) "内置组件与预设已装配，可在下方查看详情。" else "先尝试一键修复；失败时展开底部日志查看详情。",
+                    modifier = Modifier.padding(top = 4.dp), fontSize = 12.5.sp, lineHeight = 18.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            StatusPill(if (state.issues.isEmpty()) "健康" else "需处理", if (state.issues.isEmpty()) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Metric(state.bundledCount, "内置组件", Modifier.weight(1f))
+            Metric(state.extraCount, "在线扩展", Modifier.weight(1f))
+            Metric(state.issues.size, "待处理", Modifier.weight(1f), if (state.issues.isEmpty()) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+        }
+        if (state.issues.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(state.issues.take(3).joinToString("\n") { "· $it" } + if (state.issues.size > 3) "\n· 另有 ${state.issues.size - 3} 项，详见日志" else "", fontSize = 12.5.sp, lineHeight = 19.sp, color = MiuixTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(14.dp))
+        if (state.issues.isNotEmpty()) {
+            PrimaryButton("一键重置修复", onReset, enabled = !state.busy)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("重新装配", onRewire, Modifier.weight(1f), enabled = !state.busy)
+                SecondaryButton("重启服务", onRestart, Modifier.weight(1f), enabled = !state.busy)
+            }
+        } else {
+            PrimaryButton("重新装配内置组件", onRewire, enabled = !state.busy)
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("重启本地服务", onRestart, enabled = !state.busy)
+        }
+    }
+}
+
+@Composable
+private fun Metric(num: Int, label: String, modifier: Modifier = Modifier, color: androidx.compose.ui.graphics.Color = MiuixTheme.colorScheme.onSurface) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(num.toString(), fontSize = 23.sp, fontWeight = FontWeight.Bold, color = color)
+        Text(label, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
+}
+
+@Composable
+private fun PluginCard(row: PluginRowUi, onAction: () -> Unit) {
+    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(14.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(row.title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                if (row.description.isNotBlank()) Text(row.description, modifier = Modifier.padding(top = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Row(Modifier.padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(row.status, if (row.action == PluginRowAction.UNINSTALL || row.action == PluginRowAction.NONE) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+                    if (row.version.isNotBlank()) { Spacer(Modifier.width(8.dp)); Text(row.version, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantActions) }
+                }
+            }
+            if (row.action != PluginRowAction.NONE) {
+                Spacer(Modifier.width(8.dp))
+                val label = when (row.action) { PluginRowAction.REPAIR -> "修复"; PluginRowAction.WIRE -> "装配"; PluginRowAction.UNINSTALL -> "卸载"; else -> "" }
+                TextButton(label, onClick = onAction, minWidth = 48.dp, minHeight = 36.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstallRepoCard(repoInput: String, busy: Boolean, onRepoChange: (String) -> Unit, onInstall: () -> Unit) {
+    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Text("从 GitHub 安装在线扩展", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text("通过官方 dsh plugin 获取；安装完成后自动重新扫描装配状态。", modifier = Modifier.padding(top = 4.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Spacer(Modifier.height(10.dp))
+        TextField(value = repoInput, onValueChange = onRepoChange, label = "owner/repo 或 GitHub 链接", singleLine = true, enabled = !busy)
+        Spacer(Modifier.height(10.dp))
+        PrimaryButton("安装仓库插件", onInstall, enabled = !busy)
+    }
+}
+
+@Composable
+private fun PluginLogCard(state: PluginManagerUiState, onToggle: () -> Unit, onCopy: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("运行日志", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(if (state.logExpanded) "可选中复制安装与修复输出" else "默认收起，执行操作时自动展开", fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            TextButton(if (state.logExpanded) "收起" else "展开", onClick = onToggle, minWidth = 48.dp, minHeight = 36.dp)
+            TextButton("复制", onClick = onCopy, minWidth = 48.dp, minHeight = 36.dp)
+        }
+        if (state.logExpanded) {
+            Spacer(Modifier.height(6.dp))
+            SelectionContainer {
+                Text(
+                    state.logText.ifBlank { "暂无日志" },
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 148.dp).verticalScroll(rememberScrollState()),
+                    fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}

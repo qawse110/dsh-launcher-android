@@ -36,7 +36,7 @@ object OptionalEnvironment {
         repository = MAGPIE_REPOSITORY,
         releasesUrl = MAGPIE_RELEASES_URL,
         title = "Magpie 本地网关（在线环境工具）",
-        summary = "从 Magpie 官方更新源在线获取并校验的 Android arm64 命令行工具：在启动器「设置」中按需安装与更新，不随 APK 携带二进制，不随首装写入环境。安装后打开配置网页才启动本地 Magpie Web，不自动启动、不注册 DSH 插件。",
+        summary = "从 Magpie 官方更新源在线获取并校验的 Android arm64 命令行工具：在启动器「设置」中按需安装与更新，不随 APK 携带二进制，不随首装写入环境。可显式开启官方 DSH 接入，由启动器提供真实 DSH 路径并托管仅回环的网关；模型选择、DSH 配置写入与断开恢复交给 Magpie 官方适配器。默认关闭，不替用户选模型。",
         license = "MIT",
         source = "yetone/magpie",
     )

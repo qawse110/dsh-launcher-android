@@ -95,6 +95,17 @@ object TermuxEnv {
     /**
      * 内置终端 PTY 会话环境（TerminalSession 需要数组形态）。
      */
+    /**
+     * Magpie 管理进程环境：保留 Magpie 自己的 Termux HOME，只为官方 DSH 适配器
+     * 补充它无法从 Android 启动方式猜到的真实 DSH_HOME 与 CLI 入口目录。
+     * 该函数不包含任何配置网页密钥或模型凭据。
+     */
+    fun magpieDshEnv(ctx: Context): Map<String, String> {
+        val dshHome = File(ctx.filesDir, ".dsh").absolutePath
+        val dshBinDir = File(ctx.filesDir, "dsh-prefix/node_modules/.bin").absolutePath
+        return MagpieDshContract.magpieDshEnv(childShellEnv(ctx), dshHome, dshBinDir)
+    }
+
     fun terminalSessionEnv(ctx: Context): Array<String> {
         val files = ctx.filesDir.absolutePath
         val usr = File(files, "termux/usr")
