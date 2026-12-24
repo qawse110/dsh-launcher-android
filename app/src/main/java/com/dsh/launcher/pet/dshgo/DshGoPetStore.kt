@@ -20,13 +20,6 @@ object DshGoPetStore {
 
     fun root(context: Context): File = File(context.filesDir, ROOT_DIR)
 
-    /** 小/标准/大档按协议的可视身体高度（contentBox.h 的 dp 目标）。 */
-    fun bodyHeightDpForSize(size: String): Int = when (size) {
-        "small" -> 22
-        "large" -> 40
-        else -> 30
-    }
-
     fun scan(context: Context): List<DshGoInstalledPet> {
         val dirs = root(context).listFiles { f -> f.isDirectory && KEY_REGEX.matches(f.name) } ?: return emptyList()
         return dirs.mapNotNull { loadDir(it) }.sortedWith(compareBy({ it.displayName.lowercase() }, { it.overlayId }))

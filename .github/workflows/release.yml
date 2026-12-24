@@ -19,16 +19,16 @@ jobs:
           fetch-depth: 0
           lfs: true          # termux-node-aarch64.tar.gz 为 LFS：缺省只拉到指针文件，mergeAssets 会报 Not in GZIP format
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-37.2 build-tools;37.0.0'
 
       - name: Prepare signing keystore
         env:
@@ -61,14 +61,14 @@ jobs:
         run: |
           NOTES="## DshLauncher ${GITHUB_REF_NAME}
 
-          - 全界面迁移到 Miuix 0.7.2（Apache-2.0）Compose 风格：主界面、设置、预装选择、插件管理、控制台、悬浮窗/桌宠设置与宠物创意工坊；跟随系统浅/深色，Android 12+ 使用壁纸动态取色
-          - Magpie 可选接入 DSH：设置页按需在线安装/更新官方 CLI，默认关闭；开启后由启动器提供真实路径并托管回环网关，DSH 配置、模型与凭据由 Magpie 官方适配器维护
-          - DSH-Go 原生桌宠与宠物创意工坊：公开目录、预览、ZIP/pack.json/PNG/帧网格校验和来源冲突保护
-          - 自动安装/启动/打开 WebUI 的自适应启动流与本地升级/回滚保护
-          - 悬浮窗双通道（前台服务 + 无障碍）与桌宠模式；TTS 系统/Edge 在线语音
-          - 插件管理健康检查、重置修复、在线安装，以及自适应后台功耗策略（PowerGovernor）
+          - 全界面升级至 Miuix 0.9.5-rc06（Apache-2.0）：统一动态主题、可折叠顶栏、分组卡片、官方输入/选择/弹窗与 Snackbar 反馈；工具链升级到 JDK 21 / Gradle 9.9.3 / AGP 9.5.3 / compileSdk 37.2
+          - 统一 Codex 与 DSH-Go 桌宠的可见身体高度（小 56 / 中 76 / 大 100dp）：按当前动画不透明轮廓收紧悬浮窗，透明留白不误触也不参与拖动，动作切换保持底部中心锚点
+          - Weave 压缩偏好保护：安装上下文压缩插件时自动配套本地保护插件，阻止 flash 预设改写阈值、保留量、重试与自动压缩开关，由 Weave 默认值及其设置控制；移除 Weave 时自动清理
+          - 修复 DSH WebView 空白页面（AndroidView 高度坍缩）；宠物创意工坊、真实桌宠包演示与音频/悬浮窗设置保留
+          - 自动安装/启动/打开 WebUI 的自适应启动流与本地升级/回滚保护；悬浮窗双通道与 TTS；插件健康检查与重置修复；Magpie 可选按需在线安装与 DSH 接入
+          - 回归：35 个测试类、239 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；真机实测见 README v4.27.0 说明
 
-          **签名与安装**：自 v4.25.0 起使用新发布签名证书，旧发布证书已废弃；此前签名的 APK 不应作为可信升级来源。请先卸载旧版，再安装本 Release 的 APK。"
+          **签名与安装**：自 v4.25.0 起使用新发布签名证书；v4.24.0 及更早的旧证书签名 APK 已废弃，不应作为可信升级来源。若仍在使用旧证书版本，请先卸载再安装本 Release；v4.25.0 及之后版本可直接覆盖升级。"
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$APK" --clobber

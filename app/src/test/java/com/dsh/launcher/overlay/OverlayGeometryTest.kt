@@ -10,6 +10,12 @@ class OverlayGeometryTest {
     private val screen = OverlaySize(1080, 2400)
     private val window = OverlaySize(200, 100)
 
+    @Test fun `桌宠透明区域不允许拖动但状态条整条可拖`() {
+        assertFalse(OverlayGeometry.allowsDrag("pet", downOnPet = false))
+        assertTrue(OverlayGeometry.allowsDrag("pet", downOnPet = true))
+        assertTrue(OverlayGeometry.allowsDrag("pill", downOnPet = false))
+    }
+
     @Test fun `夹紧保留屏内位置`() {
         assertEquals(OverlayPoint(500, 700), OverlayGeometry.clampToScreen(OverlayPoint(500, 700), window, screen))
     }

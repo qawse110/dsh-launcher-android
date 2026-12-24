@@ -16,6 +16,13 @@ data class BubblePlacement(val x: Int, val y: Int, val abovePet: Boolean)
 
 object OverlayGeometry {
 
+    /**
+     * 按下后是否允许拖动/抛掷。pet 样式只有命中不透明轮廓才能拖；
+     * pill 样式整条可拖。与触控回调共用，避免“点透明留白拖走桌宠”。
+     */
+    fun allowsDrag(style: String?, downOnPet: Boolean): Boolean =
+        style != "pet" || downOnPet
+
     /** 把悬浮窗完整夹在屏幕内；窗口比屏幕还大时优先保留左上角，不产生反向坐标。 */
     fun clampToScreen(point: OverlayPoint, window: OverlaySize, screen: OverlaySize, margin: Int = 0): OverlayPoint {
         val safeMargin = margin.coerceAtLeast(0)

@@ -10,7 +10,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import com.dsh.launcher.overlay.AlphaBoundsScanner
+import com.dsh.launcher.overlay.VisualBounds
 import java.io.File
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.random.Random
 
 /** 私有已校验图集的 LRU 解码缓存；只从安装目录按清单里的扁平文件名读取。 */
@@ -57,7 +61,21 @@ class DshGoPetView(
     private val random: Random = Random.Default,
 ) : View(host) {
     private val manifest: DshGoPetManifest = installed.manifest
-    val metrics: DshGoMetrics = DshGoMetrics.forManifest(host.resources.displayMetrics.density, bodyDp, manifest)
+    /** 协议里 contentBox.h 只是「身体参考框」；真实包常有透明留白，尺度必须先按墨迹高度归一。 */
+    private val bodyRefArt: Float = run {
+        val idleAnim = manifest.animations[manifest.animationForState(DshGoPetState.IDLE)]
+        val ink = idleAnim?.let { idleInkHeight(it) }
+        if (ink != null && ink > 0) ink.toFloat() else manifest.contentBox.h.toFloat()
+    }
+    val metrics: DshGoMetrics = DshGoMetrics.forManifest(
+        host.resources.displayMetrics.density, bodyDp, manifest, bodyRefArt,
+    )
+    /** 当前动作轮廓对应的窗口首选尺寸（像素）。 */
+    val preferredWidth: Int get() = currentVisualBoundsPx().width.coerceAtLeast(1)
+    val preferredHeight: Int get() = currentVisualBoundsPx().height.coerceAtLeast(1)
+    private val boundsCache = HashMap<String, VisualBounds>()
+    private var lastBoundsKey: String? = null
+    private var visualBoundsListener: ((VisualBounds) -> Unit)? = null
     private val machine = DshGoPetStateMachine(manifest, clock())
     private val handler = Handler(Looper.getMainLooper())
     private val paint = Paint().apply { isDither = false }
@@ -93,6 +111,7 @@ class DshGoPetView(
             if (!running) return
             val now = clock()
             processScheduled(now)
+            notifyBoundsIfChanged(now)
             invalidate()
             val nextFrame = nextFrameDelay(now)
             handler.postDelayed(this, nextFrame.coerceIn(16L, 1000L))
@@ -199,6 +218,127 @@ class DshGoPetView(
         return Display(anim, last, anim.frames[last].ms.toLong(), 0L, mirror)
     }
 
+
+    /** 待机动画的墨迹高度（协议坐）：用于把可见身体高度换算为一致的像素尺度。 */
+    private fun idleInkHeight(anim: DshGoAnimation): Int? {
+        val bitmap = DshGoSheetCache.get(installed.dir, anim.sheet) ?: return null
+        val unit = manifest.scale.toDouble().coerceAtLeast(1.0)
+        var top = Double.MAX_VALUE
+        var bottom = -Double.MAX_VALUE
+        for (f in anim.frames) {
+            val cellLeft = (f.i % anim.cols) * anim.frameW
+            val cellTop = (f.i / anim.cols) * anim.frameH
+            val ink = AlphaBoundsScanner.scan(bitmap, cellLeft, cellTop, anim.frameW, anim.frameH) ?: continue
+            val t = anim.box.y + (ink.top - cellTop) / unit
+            val b = anim.box.y + (ink.bottom - cellTop) / unit
+            if (t < top) top = t
+            if (b > bottom) bottom = b
+        }
+        if (bottom <= top) return null
+        return ceil(bottom - top).toInt().coerceAtLeast(1)
+    }
+
+    /** 当前动画的可见轮廓（窗口坐标，屏幕像素）。 */
+    fun currentVisualBoundsPx(now: Long = clock()): VisualBounds {
+        val frame = resolveDisplay(now) ?: return fallbackBoundsPx()
+        return animationBounds(frame.anim, frame.mirror).scale(metrics.pxPerArt)
+    }
+
+    fun setVisualBoundsListener(listener: ((VisualBounds) -> Unit)?) {
+        visualBoundsListener = listener
+        listener?.invoke(currentVisualBoundsPx())
+    }
+
+    private fun notifyBoundsIfChanged(now: Long) {
+        val frame = resolveDisplay(now) ?: return
+        // 同一动画在朝左/朝右行走时镜像位置不同，必须把 mirror 纳入判重键，否则漏通知。
+        val key = frame.anim.name + "|mirror=" + frame.mirror
+        if (key == lastBoundsKey) return
+        lastBoundsKey = key
+        visualBoundsListener?.invoke(currentVisualBoundsPx(now))
+    }
+
+    private fun fallbackBoundsPx(): VisualBounds {
+        val box = manifest.contentBox
+        return VisualBounds(
+            floor(box.rx * metrics.pxPerArt).toInt(),
+            floor(box.ry * metrics.pxPerArt).toInt(),
+            ceil((box.rx + box.rw) * metrics.pxPerArt).toInt(),
+            ceil((box.ry + box.rh) * metrics.pxPerArt).toInt(),
+        )
+    }
+
+    /**
+     * 动画所有帧的不透明并集（美术坐标）；扫描失败回退协议 hitBox/contentBox。
+     *
+     * 只有真正发生水平镜像（行走朝向）时才并入镜像包围盒；否则会把本不存在于
+     * 画面中的镜像空间算进窗口，造成「窗口一半是透明空白」。
+     */
+    private fun animationBounds(anim: DshGoAnimation, mirror: Boolean): VisualBounds {
+        val key = anim.sheet + "|" + anim.name + "|" + anim.frameW + "x" + anim.frameH + "|" +
+            anim.cols + "|mirror=" + mirror
+        boundsCache[key]?.let { return it }
+        val bitmap = DshGoSheetCache.get(installed.dir, anim.sheet)
+        if (bitmap == null) return hitBoxBounds(anim).also { boundsCache[key] = it }
+        val unit = manifest.scale.toDouble().coerceAtLeast(1.0)
+        var union: VisualBounds? = null
+        for (f in anim.frames) {
+            val col = f.i % anim.cols
+            val row = f.i / anim.cols
+            val cellLeft = col * anim.frameW
+            val cellTop = row * anim.frameH
+            val ink = AlphaBoundsScanner.scan(bitmap, cellLeft, cellTop, anim.frameW, anim.frameH) ?: continue
+            val left = floor(anim.box.x + (ink.left - cellLeft) / unit).toInt()
+            val top = floor(anim.box.y + (ink.top - cellTop) / unit).toInt()
+            val right = ceil(anim.box.x + (ink.right - cellLeft) / unit).toInt()
+            val bottom = ceil(anim.box.y + (ink.bottom - cellTop) / unit).toInt()
+            // 绘制时若镜像，画面上只有镜像后的那一份；不能再把未镜像的位置也算进窗口。
+            val drawn = if (mirror) {
+                val axis = manifest.anchorX
+                val mirrorLeft = floor(axis * 2.0 - right).toInt()
+                val mirrorRight = ceil(axis * 2.0 - left).toInt()
+                VisualBounds(mirrorLeft, top, mirrorRight.coerceAtLeast(mirrorLeft + 1), bottom.coerceAtLeast(top + 1))
+            } else {
+                VisualBounds(left, top, right.coerceAtLeast(left + 1), bottom.coerceAtLeast(top + 1))
+            }
+            union = VisualBounds.union(union, drawn)
+        }
+        val result = union ?: hitBoxBounds(anim)
+        boundsCache[key] = result
+        return result
+    }
+
+    private fun hitBoxBounds(anim: DshGoAnimation): VisualBounds {
+        val rect = manifest.hitBoxes.resolve(anim.name, manifest.contentBox)
+        return VisualBounds(rect.rx, rect.ry, rect.rx + rect.rw, rect.ry + rect.rh)
+    }
+
+    /** 当前帧是否落在不透明像素上（透明留白不参与点击/拖动）。 */
+    private fun alphaHitTest(
+        x: Float,
+        y: Float,
+        frame: Display,
+        now: Long = clock(),
+        sheet: Bitmap? = DshGoSheetCache.get(installed.dir, frame.anim.sheet),
+    ): Boolean {
+        if (x < 0 || y < 0 || x >= width || y >= height) return false
+        val bitmap = sheet ?: return false
+        val unit = manifest.scale.toDouble().coerceAtLeast(1.0)
+        val cell = frame.anim.frames[frame.frameIndex]
+        val cellLeft = (cell.i % frame.anim.cols) * frame.anim.frameW
+        val cellTop = (cell.i / frame.anim.cols) * frame.anim.frameH
+        val crop = currentVisualBoundsPx(now)
+        var px = x + crop.left
+        val py = y + crop.top
+        if (frame.mirror) {
+            val axis = (manifest.anchorX * metrics.pxPerArt).toFloat()
+            px = axis * 2f - px
+        }
+        val localX = floor((px / metrics.pxPerArt - frame.anim.box.x) * unit).toInt()
+        val localY = floor((py / metrics.pxPerArt - frame.anim.box.y) * unit).toInt()
+        if (localX < 0 || localY < 0 || localX >= frame.anim.frameW || localY >= frame.anim.frameH) return false
+        return AlphaBoundsScanner.isOpaque(bitmap, cellLeft + localX, cellTop + localY)
+    }
     /** 由桥接状态轮询调用；与现有启动器状态词汇对应，不伪造不存在的信号。 */
     fun onAgentSignal(status: String, event: String?, now: Long = clock()) {
         when {
@@ -250,7 +390,8 @@ class DshGoPetView(
             tapTimes.clear()
             DshGoPetState.TICKLE
         } else {
-            val displayX = x * metrics.widthPx / width.coerceAtLeast(1).toFloat()
+            val crop = currentVisualBoundsPx(clock())
+            val displayX = x + crop.left
             if (displayX < manifest.anchorX * metrics.pxPerArt) DshGoPetState.TAP_LEFT else DshGoPetState.TAP_RIGHT
         }
         requestReaction(kind, now)
@@ -354,13 +495,17 @@ class DshGoPetView(
         transportAnim = null
     }
 
-    /** 命中只认当前动画的身体矩形；透明空白与思考云/Zzz 等道具不算。 */
+    /** 命中优先按当前帧真实 alpha；图集不可读时回退协议 hitBox。透明空白不响应。 */
     fun hitTest(x: Float, y: Float, now: Long = clock()): Boolean {
         if (width <= 0 || height <= 0) return false
         val frame = resolveDisplay(now) ?: return false
+        val sheet = DshGoSheetCache.get(installed.dir, frame.anim.sheet)
+        if (sheet != null) return alphaHitTest(x, y, frame, now, sheet)
         val rect = manifest.hitBoxes.resolve(frame.anim.name, manifest.contentBox)
-        val px = x * metrics.widthPx / width.toFloat()
-        val py = y * metrics.heightPx / height.toFloat()
+        // 窗口已按当前动画轮廓裁剪：先加回轮廓偏移，再映射到整张动画画布。
+        val crop = currentVisualBoundsPx(now)
+        val px = x + crop.left
+        val py = y + crop.top
         val left = rect.rx.toFloat() * metrics.pxPerArt
         val top = rect.ry.toFloat() * metrics.pxPerArt
         val right = (rect.rx + rect.rw).toFloat() * metrics.pxPerArt
@@ -374,10 +519,10 @@ class DshGoPetView(
         val now = clock()
         val frame = resolveDisplay(now) ?: return
         val bmp = DshGoSheetCache.get(installed.dir, frame.anim.sheet) ?: return
-        val sx = width.toFloat() / metrics.widthPx.toFloat()
-        val sy = height.toFloat() / metrics.heightPx.toFloat()
+        val crop = currentVisualBoundsPx(now)
         canvas.save()
-        canvas.scale(sx, sy)
+        // 窗口已经按当前动作轮廓收紧：只平移到该轮廓左上角，不再二次拉伸角色。
+        canvas.translate(-crop.left.toFloat(), -crop.top.toFloat())
         val crisp = manifest.pixelArt && manifest.scale == 1
         paint.isFilterBitmap = !crisp
         paint.isAntiAlias = !crisp
@@ -431,23 +576,21 @@ data class DshGoMetrics(
     val widthPx: Int,
     val heightPx: Int,
     val pxPerArt: Float,
-    val integerFactor: Int,
 ) {
     companion object {
-        fun forManifest(density: Float, bodyDp: Int, manifest: DshGoPetManifest): DshGoMetrics {
+        fun forManifest(
+            density: Float,
+            bodyDp: Int,
+            manifest: DshGoPetManifest,
+            bodyRefArt: Float = manifest.contentBox.h.toFloat(),
+        ): DshGoMetrics {
             val target = bodyDp * density
-            val factor: Int
-            val ppp: Float
-            if (manifest.pixelArt && manifest.scale == 1) {
-                factor = Math.round(target / manifest.contentBox.h.toFloat()).coerceAtLeast(1)
-                ppp = factor.toFloat()
-            } else {
-                factor = 0
-                ppp = (target / manifest.contentBox.h.toFloat()).coerceAtLeast(0.01f)
-            }
+            // 不再强制整数倍：整数取整会让同一档位在 1× / 2× 图集间跳一个像素级缩放档，
+            // 高分辨率包显得比低分辨率包小。最近邻绘制仍由 pixelArt 控制，尺寸优先准确。
+            val ppp = (target / bodyRefArt.coerceAtLeast(1f)).coerceAtLeast(0.01f)
             val w = Math.ceil(manifest.canvasW * ppp.toDouble()).toInt().coerceAtLeast(1)
             val h = Math.ceil(manifest.canvasH * ppp.toDouble()).toInt().coerceAtLeast(1)
-            return DshGoMetrics(w, h, ppp, factor)
+            return DshGoMetrics(w, h, ppp)
         }
     }
 }

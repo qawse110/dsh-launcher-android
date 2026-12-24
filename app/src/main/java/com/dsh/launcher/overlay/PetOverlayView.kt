@@ -25,7 +25,13 @@ import com.dsh.launcher.R
  * - 一次性表演行（waving / jumping）播完一轮后**落地回 idle** 继续呼吸，
  *   同一动作不重播，直到状态换行（例如下一轮任务完成才再次跳跃庆祝）。
  */
-class PetOverlayView(context: Context, private val atlas: CodexPetAtlas) : View(context) {
+class PetOverlayView(
+    context: Context,
+    private val atlas: CodexPetAtlas,
+    /** 可见身体高度对应的「美术像素 → 屏幕像素」比例，只在待机轮廓上求解一次。 */
+    private val baseScale: Float = 1f,
+    initialBounds: VisualBounds = atlas.idleBounds(),
+) : View(context) {
 
     companion object {
         const val ROW_IDLE = 0
@@ -83,6 +89,13 @@ class PetOverlayView(context: Context, private val atlas: CodexPetAtlas) : View(
     /** 已表演完成的一次性动作行（waving/jumping）：落地回 idle 后不重播，直到换行。 */
     private var settledRow = -1
 
+    /** 当前动画的可见轮廓（窗口坐标，随 row 更新）。 */
+    private var crop: VisualBounds =
+        initialBounds.scale(baseScale).let { if (it.isEmpty) atlas.fullCell().scale(baseScale) else it }
+
+    /** 窗口需要跟随动作收紧/扩展时回调；只在目标尺寸真正变化时触发。 */
+    private var boundsListener: ((VisualBounds) -> Unit)? = null
+
     /** 最近表演的一次性动作所对应的状态键；互动挥手（null 键）不清除它。 */
     private var lastOneShotKey: String? = null
 
@@ -95,6 +108,7 @@ class PetOverlayView(context: Context, private val atlas: CodexPetAtlas) : View(
                 // 一次性动作播完一轮：落地回 idle 继续呼吸，等待下一次换行再表演
                 row = ROW_IDLE
                 col = 0
+                refreshCrop()
                 invalidate()
                 handler.postDelayed(this, frameDuration(row, 0))
                 return
@@ -131,6 +145,7 @@ class PetOverlayView(context: Context, private val atlas: CodexPetAtlas) : View(
         this.row = safeRow
         col = 0
         settledRow = if (safeRow !in LOOP_ROWS) safeRow else -1
+        refreshCrop()
         invalidate()
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, frameDuration(safeRow, 0))
@@ -168,8 +183,39 @@ class PetOverlayView(context: Context, private val atlas: CodexPetAtlas) : View(
             (idx + 1) * atlas.cellW,
             (row + 1) * atlas.cellH
         )
-        dstRect.set(0, 0, w, h)
+        // 按当前动画可见轮廓裁剪：只平移，不改变角色比例。
+        val fullW = (atlas.cellW * baseScale).toInt().coerceAtLeast(1)
+        val fullH = (atlas.cellH * baseScale).toInt().coerceAtLeast(1)
+        dstRect.set(-crop.left, -crop.top, -crop.left + fullW, -crop.top + fullH)
+        canvas.save()
+        canvas.clipRect(0, 0, w, h)
         canvas.drawBitmap(atlas.bitmap, srcRect, dstRect, paint)
+        canvas.restore()
+    }
+
+    /** 当前动作的可见轮廓（像素）；窗口跟随它收缩，透明留白不占触摸区。 */
+    fun currentVisualBounds(): VisualBounds = crop
+
+    fun setVisualBoundsListener(listener: ((VisualBounds) -> Unit)?) {
+        boundsListener = listener
+        listener?.invoke(crop)
+    }
+
+    /** 当前帧的不透明命中：透明留白不响应点击/拖动。 */
+    fun alphaHitTest(x: Float, y: Float): Boolean {
+        if (x < 0 || y < 0 || x >= width || y >= height || baseScale <= 0f) return false
+        val artX = ((x + crop.left) / baseScale).toInt()
+        val artY = ((y + crop.top) / baseScale).toInt()
+        if (artX < 0 || artY < 0 || artX >= atlas.cellW || artY >= atlas.cellH) return false
+        return atlas.alphaAt(row, col, artX, artY)
+    }
+
+    private fun refreshCrop() {
+        val next = atlas.rowBounds(row).scale(baseScale)
+        val safe = if (next.isEmpty) atlas.fullCell().scale(baseScale) else next
+        if (safe == crop) return
+        crop = safe
+        boundsListener?.invoke(safe)
     }
 
     private fun frameCount(row: Int): Int =

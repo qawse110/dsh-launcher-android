@@ -1,6 +1,5 @@
 package com.dsh.launcher.ui.miuix.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,15 +17,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import top.yukonga.miuix.kmp.basic.TabRow
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import com.dsh.launcher.overlay.OverlayPreviewView
 import com.dsh.launcher.ui.OverlayConfirmUi
 import com.dsh.launcher.ui.OverlaySettingsUiState
 import com.dsh.launcher.ui.OverlayToggle
 import com.dsh.launcher.ui.OverlayTone
+import com.dsh.launcher.ui.miuix.theme.launcherSemanticColors
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.extra.SuperDialog
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val TTS_VOICES = linkedMapOf(
@@ -41,6 +43,7 @@ private val TTS_VOICES = linkedMapOf(
 )
 
 private val HOLD_OPTIONS = linkedMapOf(10_000L to "10秒", 30_000L to "30秒", 60_000L to "1分钟", 120_000L to "2分钟", 0L to "不收起")
+private val OVERLAY_TABS = listOf("外观与提醒", "语音播报", "服务与保活")
 
 /** 悬浮窗与桌宠设置页；外观预览是专用 View，其余全部为 Miuix。 */
 @Composable
@@ -75,18 +78,25 @@ internal fun OverlaySettingsMiuixScreen(
     onAcceptConfirm: () -> Unit,
     onAlternateConfirm: () -> Unit,
 ) {
-    MiuixPage(title = "悬浮窗与桌宠", onBack = onBack) { padding ->
+    MiuixPage(
+        title = "悬浮窗与桌宠",
+        onBack = onBack,
+        header = {
+            // 页面标签固定在顶部栏底部，滚动内容时仍可直接切换，且不参与正文滚动。
+            TabRow(
+                tabs = OVERLAY_TABS,
+                selectedTabIndex = state.activeTab.coerceIn(0, OVERLAY_TABS.lastIndex),
+                onTabSelected = onTab,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            )
+        },
+    ) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(top = 4.dp, bottom = 16.dp),
         ) {
-            PageIntro(null, "状态桥接与桌宠", "外观、提醒和后台运行都在这里调整。预览只做展示，不会创建额外系统悬浮窗。")
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("外观与提醒", "语音播报", "服务与保活").forEachIndexed { index, label ->
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable { onTab(index) }) {
-                        StatusPill(label, if (state.activeTab == index) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                }
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                PageIntro(null, "按需调整状态桥接", "外观、语音和后台保活分别设置；预览只做展示，不会创建额外系统悬浮窗。")
             }
             when (state.activeTab) {
                 0 -> AppearanceTab(state, preview, onStyle, onPetSize, onHold, onToggle, onSelectPet, onRemovePet, onWorkshop, onImportNative, onImportLegacy, onRefreshPets, onResetPositions)
@@ -95,12 +105,12 @@ internal fun OverlaySettingsMiuixScreen(
             }
             Spacer(Modifier.height(28.dp))
         }
-    }
-    state.confirm?.let { confirm ->
+        val confirm = state.confirm
         MiuixConfirmDialog(
-            show = true, title = confirm.title, message = confirm.message, confirmText = confirm.confirmText,
-            danger = confirm.kind == com.dsh.launcher.ui.OverlayConfirmKind.REMOVE_NATIVE_PET,
-            alternateText = confirm.alternateText, onAlternate = onAlternateConfirm,
+            show = confirm != null, title = confirm?.title.orEmpty(), message = confirm?.message,
+            confirmText = confirm?.confirmText.orEmpty(),
+            danger = confirm?.kind == com.dsh.launcher.ui.OverlayConfirmKind.REMOVE_NATIVE_PET,
+            alternateText = confirm?.alternateText, onAlternate = onAlternateConfirm,
             onDismiss = onDismissConfirm, onConfirm = onAcceptConfirm,
         )
     }
@@ -123,7 +133,7 @@ private fun AppearanceTab(
     onResetPositions: () -> Unit,
 ) {
     SectionTitle("外观实时预览")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
                 AndroidView(
                     factory = {
                         (preview.parent as? android.view.ViewGroup)?.removeView(preview)
@@ -134,13 +144,13 @@ private fun AppearanceTab(
         StatusLine("示例：调用工具 / 正在分析项目。修改样式、大小、桌宠和显示内容后立即更新；这里只做外观预览。", modifier = Modifier.padding(top = 8.dp))
     }
     SectionTitle("悬浮窗样式")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         OptionChips(listOf("pill" to "状态条", "pet" to "桌宠"), state.style, onStyle)
         StatusLine("状态条：紧凑文字悬浮窗；桌宠：动画角色跟随 dsh 状态（兼容 DSH-Go 原生宠物包与旧 Codex 桌宠包）。长按悬浮窗可快速切换。", modifier = Modifier.padding(top = 6.dp))
     }
     if (state.style == "pet") {
         SectionTitle("桌宠")
-        Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
             OptionChips(listOf("small" to "小", "medium" to "中", "large" to "大"), state.petSize, onPetSize)
             ToggleRow("显示气泡", "桌宠上方显示状态气泡；点击气泡打开 dsh Web", state.showPetBubble) { onToggle(OverlayToggle.PET_BUBBLE, it) }
             ToggleRow("桌宠发声（TTS）", "任务完成/出错/新任务/调用工具时语音播报，互动台词也会朗读（需系统 TTS 引擎）", state.petTts) { onToggle(OverlayToggle.PET_TTS, it) }
@@ -152,14 +162,19 @@ private fun AppearanceTab(
             StatusLine("任务完成后「已完成」气泡的停留时长；「不收起」则一直显示到新任务开始。", modifier = Modifier.padding(top = 4.dp))
             HorizontalRule(Modifier.padding(vertical = 8.dp))
             state.pets.forEach { pet ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable { onSelectPet(pet.id) }) {
-                        Text(pet.title, fontSize = 15.sp, color = MiuixTheme.colorScheme.onSurface)
-                        if (pet.meta.isNotBlank()) Text(pet.meta, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                    if (pet.id == state.selectedPetId) Text("✓ 使用中", fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
-                    if (pet.native) TextButton("移除", onClick = { onRemovePet(pet.id) }, minWidth = 44.dp, minHeight = 32.dp)
-                }
+                RadioButtonPreference(
+                    title = pet.title,
+                    summary = pet.meta.ifBlank { null },
+                    selected = pet.id == state.selectedPetId,
+                    onClick = { onSelectPet(pet.id) },
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    endActions = if (pet.native) {
+                        {
+                            Spacer(Modifier.weight(1f))
+                            TextButton("移除", onClick = { onRemovePet(pet.id) }, minWidth = 48.dp, minHeight = 48.dp)
+                        }
+                    } else null,
+                )
             }
             if (state.pets.size <= 1) StatusLine("目前只有内置默认桌宠。可导入 DSH-Go 原生宠物包，或到创意工坊挑选。")
             Spacer(Modifier.height(6.dp))
@@ -175,14 +190,14 @@ private fun AppearanceTab(
         }
     }
     SectionTitle("位置与吸附")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         ToggleRow("松手自动贴边", "拖动限制在屏幕内；轻放时吸附最近的左侧或右侧边。关闭抛落后仅贴边。", state.edgeSnap) { onToggle(OverlayToggle.EDGE_SNAP, it) }
         Spacer(Modifier.height(8.dp))
         SecondaryButton("重置悬浮窗位置", onResetPositions)
         StatusLine("重置会清除两种样式的保存坐标与桌宠停靠点；正在运行的悬浮窗会在下一次状态刷新时回到默认点。", modifier = Modifier.padding(top = 6.dp))
     }
     SectionTitle("显示内容")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         ToggleRow("悬浮窗显示", "在其它应用上层显示 dsh 运行状态", state.overlayEnabled) { onToggle(OverlayToggle.OVERLAY, it) }
         ToggleRow("显示状态", "显示思考中 / 输出中 / 调用工具等状态", state.showStatus) { onToggle(OverlayToggle.SHOW_STATUS, it) }
         ToggleRow("显示最近输出", "悬浮窗中附带最近 AI 文本", state.showLastText) { onToggle(OverlayToggle.SHOW_LAST_TEXT, it) }
@@ -191,7 +206,7 @@ private fun AppearanceTab(
         ToggleRow("完整模式", "智能适配关闭时固定显示 3 行", state.displayModeFull, enabled = !state.displayModeAuto) { onToggle(OverlayToggle.FULL_MODE, it) }
     }
     SectionTitle("提醒方式")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         ToggleRow("声音提示", "AI 输出结束后由应用自身播放提示音", state.soundEnabled) { onToggle(OverlayToggle.SOUND, it) }
         ToggleRow("通知提示", "发送静默通知（不附带提示音）", state.notifyEnabled) { onToggle(OverlayToggle.NOTIFY, it) }
     }
@@ -206,8 +221,8 @@ private fun SpeechTab(
 ) {
     val voiceOpen = remember { mutableStateOf(false) }
     SectionTitle("TTS 播报")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
-        Text("播报引擎", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Text("播报引擎", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(4.dp))
         OptionChips(listOf("system" to "系统引擎（离线）", "edge" to "Edge 在线语音"), state.ttsEngine, onEngine)
         if (state.ttsEngine == "edge") {
@@ -219,13 +234,19 @@ private fun SpeechTab(
         if (state.previewStatus != null) StatusLine(state.previewStatus, toneColor(state.previewTone), Modifier.padding(top = 8.dp))
         StatusLine("音色点击弹窗直选；Edge 试听与播报需联网，失败自动回退系统引擎。", modifier = Modifier.padding(top = 8.dp))
     }
-    SuperDialog(
-        show = voiceOpen, title = "选择 Edge 音色",
+    OverlayDialog(
+        show = voiceOpen.value, title = "选择 Edge 音色",
         onDismissRequest = { voiceOpen.value = false },
     ) {
         Column {
             TTS_VOICES.forEach { (id, label) ->
-                ActionRow(label, trailingText = if (id == state.ttsVoice) "✓" else null, onClick = { onVoice(id); voiceOpen.value = false })
+                ActionRow(
+                    title = label,
+                    trailing = if (id == state.ttsVoice) {
+                        { Text("✓", style = MiuixTheme.textStyles.body1, color = MiuixTheme.colorScheme.primary) }
+                    } else null,
+                    onClick = { onVoice(id); voiceOpen.value = false },
+                )
             }
         }
     }
@@ -245,22 +266,22 @@ private fun ServiceTab(
 ) {
     if (state.permissionHint != null) {
         SectionTitle("权限状态")
-        Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) { StatusLine(state.permissionHint, toneColor(state.permissionTone)) }
+        Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) { StatusLine(state.permissionHint, toneColor(state.permissionTone)) }
     }
     SectionTitle("服务控制")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         PrimaryButton("启动桥接服务", onStart)
         Spacer(Modifier.height(8.dp))
         DangerButton("停止服务", onStop)
     }
     SectionTitle("后台保活")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         val options = linkedMapOf(0 to "关闭", 15 to "15分钟", 30 to "30分钟", 60 to "1小时", -1 to "常驻")
         OptionChips(state.idleKeepAliveMinutes, options, onKeepAlive)
         StatusLine("灭屏且无任务时，在所选时长内保持 dsh 与状态桥接活跃；任务运行中始终全程保活。「常驻」会增加待机耗电。", modifier = Modifier.padding(top = 6.dp))
     }
     SectionTitle("权限与保活")
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
         SecondaryButton("授予悬浮窗权限", onGrantOverlay)
         Spacer(Modifier.height(8.dp))
         SecondaryButton("忽略电池优化（防后台杀）", onGrantBattery)
@@ -276,11 +297,9 @@ private fun ServiceTab(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun <T> OptionChips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { (value, label) ->
-            Box(Modifier.clip(RoundedCornerShape(50)).clickable { onSelect(value) }) {
-                StatusPill(label, if (value == selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
+            ChoiceChip(label = label, selected = value == selected, onClick = { onSelect(value) })
         }
     }
 }
@@ -296,9 +315,13 @@ private fun OptionChips(selected: Int, options: Map<Int, String>, onSelect: (Int
 }
 
 @Composable
-private fun toneColor(tone: OverlayTone): Color = when (tone) {
-    OverlayTone.MUTED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-    OverlayTone.ACCENT -> MiuixTheme.colorScheme.primary
-    OverlayTone.SUCCESS -> MiuixTheme.colorScheme.primary
-    OverlayTone.WARNING, OverlayTone.ERROR -> MiuixTheme.colorScheme.error
+private fun toneColor(tone: OverlayTone): Color {
+    val semantic = launcherSemanticColors()
+    return when (tone) {
+        OverlayTone.MUTED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+        OverlayTone.ACCENT -> MiuixTheme.colorScheme.primary
+        OverlayTone.SUCCESS -> semantic.success
+        OverlayTone.WARNING -> semantic.warning
+        OverlayTone.ERROR -> MiuixTheme.colorScheme.error
+    }
 }

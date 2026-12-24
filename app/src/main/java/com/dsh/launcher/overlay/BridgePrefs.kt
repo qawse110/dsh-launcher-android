@@ -105,12 +105,6 @@ class BridgePrefs(private val context: Context) {
     fun petSize(): String = prefs().getString("pet_size", "medium") ?: "medium"
     fun setPetSize(value: String) = prefs().edit().putString("pet_size", value).apply()
 
-    fun petHeightDp(): Int = when (petSize()) {
-        "small" -> 88
-        "large" -> 160
-        else -> 120
-    }
-
     fun showPetBubble(): Boolean = prefs().getBoolean("pet_show_bubble", true)
     fun setShowPetBubble(value: Boolean) = prefs().edit().putBoolean("pet_show_bubble", value).apply()
 

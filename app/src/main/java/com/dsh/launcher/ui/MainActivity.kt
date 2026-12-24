@@ -3,7 +3,6 @@ package com.dsh.launcher.ui
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,31 +10,18 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import com.dsh.launcher.ui.miuix.components.MiuixMainScreen
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
-import com.google.android.material.color.DynamicColors
-import com.google.android.material.button.MaterialButton
-import java.io.File
 import kotlin.concurrent.thread
 import com.dsh.launcher.core.*
 import com.dsh.launcher.overlay.*
 import com.dsh.launcher.service.*
 import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
-import com.dsh.launcher.R
 
 private typealias Phase = LauncherPhase
 private const val REQ_PREINSTALL = 4301
@@ -55,20 +41,7 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    private lateinit var phaseDot: View
-    private lateinit var phaseTitle: TextView
-    private lateinit var phaseSub: TextView
-    private lateinit var progress: ProgressBar
-    private lateinit var miniLog: TextView
-    private lateinit var primaryBtn: View
-    private lateinit var primaryText: TextView
-    private lateinit var headerBadge: TextView
-    private lateinit var logPanel: View
-    private var stopBtn: View? = null
-    /** 启动/安装计时，让等待有明确反馈；不参与业务判定。 */
-    private var flowTimer: TextView? = null
     private var flowStartedAt = 0L
-    private var contentRoot: LinearLayout? = null
     private var ui by mutableStateOf(MainActivityUiState())
     private var pendingRollbackVersion: String? = null
     private var pendingRetryPackages: List<String> = emptyList()
@@ -77,15 +50,8 @@ class MainActivity : AppCompatActivity() {
     private var phase = Phase.FIRST_INSTALL
 
     // ---- DSH 更新检测 ----
-    private lateinit var updateLabel: TextView
-    /** 「DSH 核心」磁贴；已有新版本时点击它执行更新，否则检查更新。 */
-    private lateinit var updateBtn: View
     private var updateAvailable = false
     private var updateReady = false
-    /** 临时更新回滚卡片（isTempWindow 时显示）。 */
-    private lateinit var rollbackCard: ViewGroup
-    /** 回滚卡片内容容器（renderRollbackCard 每次重建其子视图）。 */
-    private lateinit var rollbackCardBody: LinearLayout
     private var flowing = false
     private var lastMode: DshFlow.Mode = DshFlow.Mode.INSTALL_AND_START
 
@@ -122,9 +88,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
-        Ui.applyDynamicColors(this)
         AppLog.init(this)
         AppLog.i("Main", "onCreate start, logPath=" + AppLog.logPath())
         // 支持 `am start -n com.dsh.launcher/.MainActivity --ez dsh true` 一键触发（旧入口兼容）
@@ -518,238 +482,6 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- UI ----------------
 
-    private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
-            setPadding(dp(20), dp(16), dp(20), dp(30))
-        }
-        contentRoot = root
-
-        // ---- 紧凑页头：品牌在左、当前健康状态在右，不再用占首屏的大号居中标题 ----
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(Ui.brandMark(this@MainActivity), LinearLayout.LayoutParams(dp(42), dp(42)))
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(this@MainActivity).apply {
-                    text = "DeepSeek Harness"
-                    textSize = 23f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Ui.TEXT_PRIMARY)
-                    letterSpacing = -0.02f
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = "本地智能体工作台"
-                    textSize = 12.5f
-                    setTextColor(Ui.TEXT_MUTED)
-                    setPadding(0, dp(2), 0, 0)
-                })
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12) })
-            headerBadge = TextView(this@MainActivity).apply {
-                text = "准备中"
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                setTextColor(Ui.BRAND)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = Ui.rounded(this@MainActivity, Ui.withAlpha(Ui.BRAND, 0x1F), 16, Ui.withAlpha(Ui.BRAND, 0x55))
-            }
-            addView(headerBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
-
-        // ---- 主状态卡：一个状态、一句解释、一个主动作 ----
-        val card = Ui.card(this, radiusDp = 24, background = Ui.SURFACE_CONTAINER_HIGH, stroke = Ui.withAlpha(Ui.OUTLINE, 0xAA), elevationDp = 0f).apply {
-            setContentPadding(dp(20), dp(16), dp(20), dp(16))
-        }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            phaseDot = Ui.dot(this@MainActivity, 12, Ui.TEXT_MUTED)
-            addView(phaseDot, LinearLayout.LayoutParams(dp(12), dp(12)).apply { rightMargin = dp(11) })
-            phaseTitle = TextView(this@MainActivity).apply {
-                textSize = 20f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Ui.TEXT_PRIMARY)
-                setLineSpacing(dp(1).toFloat(), 1f)
-            }
-            addView(phaseTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        })
-        phaseSub = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, dp(8), 0, 0)
-        }
-        col.addView(phaseSub, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
-            visibility = View.GONE
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(Ui.BRAND)
-        }
-        col.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5)).apply { topMargin = dp(16) })
-
-        flowTimer = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Ui.TEXT_MUTED)
-            gravity = Gravity.END
-            visibility = View.GONE
-        }
-        col.addView(flowTimer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-
-        // 实时进度：安装/错误时才出现，就绪后整块隐藏，不与主 CTA 争抢注意力。
-        val logBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.rounded(this@MainActivity, Ui.BG, 12, Ui.withAlpha(Ui.OUTLINE, 0x99))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            visibility = View.GONE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        }
-        logPanel = logBox
-        logBox.addView(TextView(this).apply {
-            text = "实时进度"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_SECONDARY)
-        })
-        miniLog = TextView(this).apply {
-            setTextColor(Ui.TEXT_SECONDARY)
-            textSize = 10.5f
-            setTypeface(Typeface.MONOSPACE)
-            setPadding(0, dp(6), 0, 0)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            maxLines = 5
-            ellipsize = android.text.TextUtils.TruncateAt.START
-            visibility = View.GONE
-        }
-        logBox.addView(miniLog, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(logBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-
-        val btn = (Ui.button(this, "", { onPrimaryClicked() }, filled = true).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(14) }
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            cornerRadius = dp(18)
-            iconPadding = dp(8)
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconTint = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
-        } as MaterialButton)
-        primaryBtn = btn
-        primaryText = btn
-        col.addView(btn)
-        card.addView(col)
-        root.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // ---- 临时更新回滚卡片（仅临时窗口内可见；内容由 renderRollbackCard 动态刷新） ----
-        rollbackCard = Ui.card(this, radiusDp = 18, background = Ui.SURFACE_CONTAINER, stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
-        }
-        rollbackCardBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        rollbackCard.addView(rollbackCardBody)
-        root.addView(rollbackCard)
-        refreshRollbackCard()
-
-        // ---- 工具区：六张有图标/说明的轻量磁贴，取代原先一整块更新卡 + 六个同权蓝按钮 ----
-        root.addView(Ui.sectionLabel(this, "快捷工具").apply {
-            setTextColor(Ui.TEXT_SECONDARY)
-            textSize = 12.5f
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(12); bottomMargin = dp(6)
-        })
-        val coreInstalled = DshFlow.isInstalled(this)
-        val updateTile = Ui.actionTile(
-            this, R.drawable.ic_ux_update, "DSH 核心",
-            if (coreInstalled) "v" + DshUpdater.currentVersion(this) else "安装后在此检查更新"
-        ) { if (updateAvailable) startUpdate() else checkForUpdates(force = true) }
-        updateLabel = updateTile.subtitle
-        updateBtn = updateTile.view
-        updateReady = coreInstalled
-        updateBtn.isEnabled = coreInstalled
-        updateBtn.alpha = if (coreInstalled) 1f else 0.55f
-        updateBtn.contentDescription = if (coreInstalled) "DSH 核心，当前版本 " + DshUpdater.currentVersion(this) + "，点击检查更新" else "DSH 核心，安装后可用"
-        val tiles = listOf(
-            Ui.actionTile(this, R.drawable.ic_ux_console, "命令控制台", "日志与诊断") {
-                startActivity(Intent(this@MainActivity, ConsoleActivity::class.java))
-            },
-            Ui.actionTile(this, R.drawable.ic_ux_terminal, "终端", "命令行工具") { openTerminal() },
-            Ui.actionTile(this, R.drawable.ic_ux_plugins, "插件与扩展", "管理与安装") {
-                startActivity(Intent(this@MainActivity, PluginManagerActivity::class.java))
-            },
-            Ui.actionTile(this, R.drawable.ic_ux_overlay, "悬浮窗与桌宠", "外观与显示") {
-                startActivity(Intent(this@MainActivity, OverlaySettingsActivity::class.java))
-            },
-            Ui.actionTile(this, R.drawable.ic_ux_guide, "操作指南", "使用与保活") { toggleHelp() },
-            Ui.actionTile(this, R.drawable.ic_ux_settings, "设置", "按需工具与选项") {
-                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-            },
-            updateTile,
-        )
-        root.addView(Ui.buttonGrid(this, tiles.map { it.view }, columns = 2, rowSpacingDp = 8, colSpacingDp = 10),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // 停止是破坏性动作：只在本机服务确实运行/启动中时出现，离主 CTA 最远，并有二次确认。
-        val stop = (Ui.button(this, "停止本地服务", { confirmStopDsh() }, filled = false, color = Ui.DANGER).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) }
-            textSize = 13.5f
-            cornerRadius = dp(16)
-            setIconResource(R.drawable.ic_ux_stop)
-            iconPadding = dp(8)
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconTint = android.content.res.ColorStateList.valueOf(Ui.DANGER)
-            strokeColor = android.content.res.ColorStateList.valueOf(Ui.withAlpha(Ui.DANGER, 0x66))
-            strokeWidth = dp(1)
-            visibility = View.GONE
-        } as MaterialButton)
-        stopBtn = stop
-        root.addView(stop)
-
-        // ---- 运行环境：可换行、带文字状态的 48dp 胶囊，取代 10.5sp 的单行小标签 ----
-        root.addView(Ui.sectionLabel(this, "运行环境").apply {
-            setTextColor(Ui.TEXT_SECONDARY)
-            textSize = 12.5f
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(14); bottomMargin = dp(4)
-        })
-        envChipsRow = Ui.flowRow(this).apply {
-            setPadding(0, 0, 0, 0)
-            chipSpacingVertical = dp(2)
-        }
-        root.addView(envChipsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // 操作指南（默认收起）；权限说明与新的按需授权方式保持一致。
-        helpBody = TextView(this).apply {
-            text = """
-                ① 首次使用：点「安装并启动」即可自动完成 Node 解压、dsh 安装、内置插件装配与兼容修复，随后启动服务并进入工作台。
-                ② 之后每次打开会自动快速启动，就绪后直接进入 WebUI，通常约 10–20 秒。
-                ③ 「命令控制台」查看完整安装/运行日志，「终端」提供命令行环境；「DSH 核心」可检查或执行更新。
-                ④ 「停止本地服务」会结束后台进程与保活，正在运行的任务会被中断。
-
-                提示：
-                · 全程免 Termux 配置，内置 aarch64 Node 运行时。
-                · 安装日志：/sdcard/Download/DshLauncher/install_log.txt
-                · 悬浮窗、无障碍、电池优化可在「运行环境」点琥珀色状态项按需授权，不影响先进入工作台。
-            """.trimIndent()
-            textSize = 12.5f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setLineSpacing(dp(4).toFloat(), 1f)
-            setPadding(dp(4), dp(12), dp(4), dp(2))
-            visibility = View.GONE
-        }
-        root.addView(helpBody, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        return ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(root)
-        }
-    }
-
-    private lateinit var envChipsRow: ViewGroup
-    private lateinit var helpBody: TextView
-
     /** 用户主动触发：强制查 npm 并显示结果。 */
     private fun checkForUpdates(force: Boolean) {
         ui = ui.copy(updateSubtitle = "正在检查更新…", updateTone = MainTone.NEUTRAL)
@@ -1053,5 +785,5 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    private fun toast(msg: String) { com.dsh.launcher.ui.miuix.components.MiuixFeedback.show(msg) }
 }

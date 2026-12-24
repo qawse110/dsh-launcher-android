@@ -2,11 +2,8 @@ package com.dsh.launcher.ui
 
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.Typeface
 import android.os.Bundle
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -16,15 +13,10 @@ import android.webkit.WebSettings
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.google.android.material.color.DynamicColors
+import androidx.compose.runtime.mutableStateOf
 import com.dsh.launcher.core.*
 import com.dsh.launcher.overlay.*
 import com.dsh.launcher.service.*
@@ -32,7 +24,6 @@ import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
 import com.dsh.launcher.ui.miuix.components.WebViewMiuixScreen
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
-import com.dsh.launcher.R
 
 /**
  * 内嵌 dsh Web UI 的界面。
@@ -41,7 +32,6 @@ import com.dsh.launcher.R
 class WebViewActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-    private lateinit var errorView: LinearLayout
     /** 主框架失败后阻止随后的 onPageFinished 把错误卡重新隐藏。 */
     private var mainFrameFailed = false
     private var webUi by mutableStateOf(WebViewUiState())
@@ -79,152 +69,27 @@ class WebViewActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
-        Ui.applyDynamicColors(this)
         pendingPrompt = intent?.data?.getQueryParameter("prompt")
 
-        webView = WebView(this).apply { setBackgroundColor(Ui.BG) }
-        val root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
-
-        // 顶部细进度条（真实页面加载进度）；加载阶段另有居中的品牌化覆盖层，避免黑屏等待。
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressTintList = ColorStateList.valueOf(Ui.BRAND)
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP)
+        webView = WebView(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            visibility = View.VISIBLE
+            // AndroidView 以子 View 的 LayoutParams 决定测量方式：缺省 wrap_content 会让
+            // WebView 进入 wrap-content 高度模式，html/body 的 height:100% 退化成 0，
+            // 页面被 overflow:hidden 裁掉后只剩空白。必须显式撑满父容器。
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
         }
-
-        root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        val loadingView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Ui.BG)
-            isClickable = true // 加载遮罩拦截触摸，避免误点尚未就绪的页面
-        }
-        loadingView.addView(Ui.brandMark(this, "D"), LinearLayout.LayoutParams(dp(52), dp(52)))
-        loadingView.addView(ProgressBar(this).apply {
-            indeterminateTintList = ColorStateList.valueOf(Ui.BRAND)
-        }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { topMargin = dp(22) })
-        loadingView.addView(TextView(this).apply {
-            text = "正在连接本地工作台…"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_PRIMARY)
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
-        loadingView.addView(TextView(this).apply {
-            text = "首次加载可能需要几秒，请稍候"
-            textSize = 12.5f
-            setTextColor(Ui.TEXT_MUTED)
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(7) })
-        root.addView(loadingView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        // 离线/启动失败兜底：与主界面一致的圆角、间距、图标与文案层级。
-        errorView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Ui.BG)
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            visibility = View.GONE
-            isClickable = true
-        }
-        val errCard = Ui.card(this, radiusDp = 24, background = Ui.SURFACE_CONTAINER_HIGH,
-            stroke = Ui.withAlpha(Ui.OUTLINE, 0xAA), elevationDp = 0f).apply {
-            setContentPadding(dp(22), dp(26), dp(22), dp(22))
-        }
-        val errCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val errBadge = FrameLayout(this).apply {
-            background = Ui.rounded(this@WebViewActivity, Ui.withAlpha(Ui.WARNING, 0x1F), 16, Ui.withAlpha(Ui.WARNING, 0x55))
-        }
-        errBadge.addView(android.widget.ImageView(this).apply {
-            setImageResource(R.drawable.ic_ux_update)
-            imageTintList = ColorStateList.valueOf(Ui.WARNING)
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
-        errCol.addView(errBadge, LinearLayout.LayoutParams(dp(52), dp(52)))
-        errCol.addView(TextView(this).apply {
-            text = "暂时无法连接"
-            textSize = 21f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Ui.TEXT_PRIMARY)
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
-        errCol.addView(TextView(this).apply {
-            text = "本地服务可能还在启动、已停止，或端口被另一个应用占用。你的文件与会话仍安全保存在本机。"
-            textSize = 14f
-            setTextColor(Ui.TEXT_SECONDARY)
-            gravity = Gravity.CENTER
-            setLineSpacing(dp(3).toFloat(), 1f)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(9) })
-        val retry = Ui.button(this, "重新连接", {}, filled = true).apply {
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            cornerRadius = dp(18)
-        }
-        errCol.addView(retry, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(22) })
-        val backToLauncher = Ui.button(this, "返回启动器", { finish() }, filled = false).apply {
-            textSize = 14f
-            cornerRadius = dp(16)
-            backgroundTintList = ColorStateList.valueOf(Ui.SURFACE_INPUT)
-            setTextColor(Ui.TEXT_PRIMARY)
-        }
-        errCol.addView(backToLauncher, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
-        errCard.addView(errCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        errorView.addView(errCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(errorView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(progressBar)
-
-        fun beginLoading() {
-            mainFrameFailed = false
-            errorView.visibility = View.GONE
-            webView.visibility = View.VISIBLE
-            webUi = WebViewUiState(loadingVisible = true, errorVisible = false, progressVisible = true, progress = 0)
-            loadingView.animate().cancel()
-            loadingView.alpha = 1f
-            loadingView.visibility = View.VISIBLE
-            progressBar.visibility = View.VISIBLE
-        }
-        fun hideLoading() {
-            if (loadingView.visibility != View.VISIBLE) return
-            webUi = webUi.copy(loadingVisible = false)
-            loadingView.animate().cancel()
-            loadingView.animate().alpha(0f).setDuration(180L).withEndAction {
-                loadingView.visibility = View.GONE
-                loadingView.alpha = 1f
-            }.start()
-        }
-        fun showLoadError() {
-            mainFrameFailed = true
-            webUi = webUi.copy(loadingVisible = false, errorVisible = true, progressVisible = false)
-            loadingView.animate().cancel()
-            loadingView.alpha = 1f
-            loadingView.visibility = View.GONE
-            progressBar.visibility = View.GONE
-            webView.visibility = View.GONE
-            errorView.visibility = View.VISIBLE
-        }
-        retry.setOnClickListener {
-            beginLoading()
-            // 重新从 token 入口换取 cookie：服务重启后旧会话可能失效，单纯 reload 会卡在 401。
-            // 令牌只交给 WebView 加载，不进入界面文案。
-            webView.loadUrl(DshFlow.webEntryUrl(this))
-        }
-
-        setContentView(root)
 
         setMiuixContent {
             WebViewMiuixScreen(
                 webView = webView,
                 state = webUi,
                 onRetry = {
-                    mainFrameFailed = false
-                    webUi = WebViewUiState()
+                    beginLoading()
                     webView.loadUrl(DshFlow.webEntryUrl(this@WebViewActivity))
                 },
                 onBack = { finish() },
@@ -254,7 +119,6 @@ class WebViewActivity : AppCompatActivity() {
                     if (text.contains("authentication required", ignoreCase = true) || text.contains("reopen the URL printed by dsh web", ignoreCase = true)) {
                         showLoadError()
                     } else {
-                        progressBar.visibility = View.GONE
                         webUi = webUi.copy(progressVisible = false)
                         hideLoading()
                         maybeInjectPrompt()
@@ -289,7 +153,7 @@ class WebViewActivity : AppCompatActivity() {
             override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                 android.util.Log.w("WebViewActivity", "renderer gone, crashed=" + detail?.didCrash())
                 if (isFinishing || isDestroyed) return true
-                android.widget.Toast.makeText(this@WebViewActivity, "页面渲染已中断，正在重新加载…", android.widget.Toast.LENGTH_SHORT).show()
+                com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("页面渲染已中断，正在重新加载…")
                 window.decorView.post { if (!isFinishing && !isDestroyed) recreate() }
                 return true
             }
@@ -297,7 +161,7 @@ class WebViewActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (!mainFrameFailed) { progressBar.progress = newProgress; webUi = webUi.copy(progress = newProgress, progressVisible = true) }
+                if (!mainFrameFailed) webUi = webUi.copy(progress = newProgress, progressVisible = true)
             }
 
             /** 把 WebUI 的附件/图片等文件输入接到系统选择器；支持单选、多选与取消。 */
@@ -323,7 +187,7 @@ class WebViewActivity : AppCompatActivity() {
                     android.util.Log.w("WebViewActivity", "file chooser unavailable", t)
                     fileChooserCallback?.onReceiveValue(null)
                     fileChooserCallback = null
-                    android.widget.Toast.makeText(this@WebViewActivity, "没有可用的文件选择器", android.widget.Toast.LENGTH_SHORT).show()
+                    com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("没有可用的文件选择器")
                     false
                 }
             }
@@ -354,6 +218,21 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     /** 先让升级后的移动前端消费返回：可见浮层走 Escape，panel 由 WebView 消耗自身 history。 */
+    // Android View 仅是 WebView 的宿主；加载/错误/进度全部由 ui state 驱动。
+    private fun beginLoading() {
+        mainFrameFailed = false
+        webUi = WebViewUiState(loadingVisible = true, errorVisible = false, progressVisible = true, progress = 0)
+    }
+
+    private fun hideLoading() {
+        if (webUi.loadingVisible) webUi = webUi.copy(loadingVisible = false)
+    }
+
+    private fun showLoadError() {
+        mainFrameFailed = true
+        webUi = webUi.copy(loadingVisible = false, errorVisible = true, progressVisible = false)
+    }
+
     private fun returnToLauncher() {
         // 直接结束整个任务会让用户回桌面；显式把启动器带到栈顶并刷新运行状态，
         // 既避免连按返回像卡住，也保留控制台/停止等入口。
@@ -494,12 +373,12 @@ class WebViewActivity : AppCompatActivity() {
         """.trimIndent()
         webView.evaluateJavascript(js) { result ->
             if (result?.contains("ok") == true) {
-                android.widget.Toast.makeText(this, "已填入指令，确认后发送即可", android.widget.Toast.LENGTH_SHORT).show()
+                com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("已填入指令，确认后发送即可")
             } else {
                 // 兜底：找不到输入框就复制到剪贴板，用户手动粘贴
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("prompt", prompt))
-                android.widget.Toast.makeText(this, "指令已复制，请在输入框粘贴", android.widget.Toast.LENGTH_LONG).show()
+                com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("指令已复制，请在输入框粘贴")
             }
         }
     }

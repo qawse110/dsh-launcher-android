@@ -9,13 +9,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.dsh.launcher.ui.miuix.theme.launcherSemanticColors
 import com.dsh.launcher.core.InstalledMagpie
 import com.dsh.launcher.core.MagpieDshIntegration
 import com.dsh.launcher.core.MagpieInstaller
@@ -325,41 +326,62 @@ private fun SettingsScreen(
         Column(
             Modifier.fillMaxSize().padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(top = 4.dp, bottom = 16.dp),
         ) {
-            PageIntro("启动器", "设置", "工具不随首装自动安装；DSH 接入默认关闭，需要时在这里主动开启。")
-            SectionTitle("可选工具（默认关闭）")
-            Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
-                Text("在线环境工具 · 可选接入 DSH", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.primary)
-                Text(tool.title, modifier = Modifier.padding(top = 6.dp), fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text(tool.summary, modifier = Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 19.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                PageIntro("启动器", "可选环境与扩展", "工具不随首装自动安装；DSH 接入默认关闭，需要时在这里主动开启。")
+            }
+            SectionTitle("可选工具 · 默认关闭")
+            Card(
+                Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("在线环境工具", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.primary)
+                    StatusPill(if (state.busy) "处理中" else "按需", if (state.busy) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+                Text(tool.title, modifier = Modifier.padding(top = 8.dp), style = MiuixTheme.textStyles.title2, color = MiuixTheme.colorScheme.onSurface)
+                Text(tool.summary, modifier = Modifier.padding(top = 8.dp), style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Text(
-                    "${tool.source} · ${tool.license} · 官方 Android arm64 CLI\n从 Magpie 官方更新源在线下载并校验，GitHub 为备用；不随 APK 携带二进制，未安装时不写入内置 Termux。",
-                    modifier = Modifier.padding(top = 9.dp), fontSize = 11.sp, lineHeight = 16.sp,
+                    "${tool.source} · ${tool.license} · 官方 Android arm64 CLI",
+                    modifier = Modifier.padding(top = 8.dp), style = MiuixTheme.textStyles.footnote2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                 )
                 Spacer(Modifier.height(12.dp))
                 StatusLine(state.status, toneColor(state.tone))
                 if (state.note.isNotBlank()) { Spacer(Modifier.height(5.dp)); StatusLine(state.note) }
                 if (state.busy) { Spacer(Modifier.height(10.dp)); ProgressLine(null) }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 PrimaryButton(state.primary, onPrimary, enabled = state.primaryEnabled)
                 if (state.secondaryVisible) {
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton(state.secondary, onSecondary, enabled = state.secondaryEnabled)
                 }
-                Spacer(Modifier.height(12.dp))
-                StatusLine("仅安装命令行到应用私有内置环境 bin/magpie；安装/更新需联网访问 Magpie 官方更新源（usemagpie.ai，GitHub 官方地址为备用），并校验声明大小与 SHA-256，失败保留已有版本。安装不会自动启动；打开配置网页或开启下方 DSH 接入后才启动仅绑定 127.0.0.1 的 Magpie 服务。配置页的网页密钥只留在内存与子进程环境，不写入启动器日志或报告；WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。")
-                HorizontalRule(Modifier.padding(vertical = 12.dp))
-                Text("接入 DSH · 官方适配器", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
+            }
+            SectionTitle("接入 DSH · 官方适配器")
+            Card(
+                Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
                 StatusLine(state.integration.status, toneColor(state.integration.tone))
-                Spacer(Modifier.height(5.dp))
-                StatusLine(state.integration.note)
-                Spacer(Modifier.height(10.dp))
+                if (state.integration.note.isNotBlank()) {
+                    Spacer(Modifier.height(5.dp))
+                    StatusLine(state.integration.note)
+                }
+                Spacer(Modifier.height(12.dp))
                 SecondaryButton(state.integration.button, onIntegration, enabled = state.integration.buttonEnabled)
             }
-            Spacer(Modifier.height(24.dp))
+            SectionTitle("安装与安全说明")
+            Card(
+                Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                StatusLine("仅安装命令行到应用私有内置环境 bin/magpie；安装与更新需联网访问 Magpie 官方更新源（usemagpie.ai，GitHub 官方地址为备用），并校验声明大小与 SHA-256，失败保留已有版本。")
+                Spacer(Modifier.height(8.dp))
+                StatusLine("安装不会自动启动；打开配置网页或开启 DSH 接入后，才启动仅绑定 127.0.0.1 的 Magpie 服务。")
+                Spacer(Modifier.height(8.dp))
+                StatusLine("配置页的网页密钥只留在内存与子进程环境，不写入启动器日志或报告；WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。")
+            }
         }
     }
 }
@@ -368,6 +390,6 @@ private fun SettingsScreen(
 private fun toneColor(tone: UiTone): Color = when (tone) {
     UiTone.MUTED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
     UiTone.ACCENT -> MiuixTheme.colorScheme.primary
-    UiTone.SUCCESS -> MiuixTheme.colorScheme.primary
-    UiTone.WARNING -> MiuixTheme.colorScheme.error
+    UiTone.SUCCESS -> launcherSemanticColors().success
+    UiTone.WARNING -> launcherSemanticColors().warning
 }

@@ -1,0 +1,31 @@
+# dsh-weave-compaction-guard 0.1.0
+# 适用: dsh-compaction-weave 0.8.25 + dsh-flash-presets 0.4.3 + DSH 0.3.0-rc.4。
+# 由启动器作为 Weave 的配套插件自动安装，并把本包排在 profile.bundles 最后。
+#
+# 1) Weave 0.8.25 的 renameOfficialRows() 按 {...原行 config, ...engineConfig} 合并。
+#    flash 0.4.3 在两个 preset 行内写了 thresholdRatio/retainTokens/compactionRetries/auto，
+#    而 Weave 自己的 gate config 只给 engine: {}，于是这四项会被 flash 预设带走。
+#    这里把 Weave 0.8.25 的四个默认值显式写进 gate.engine，合并时覆盖预设行里的值。
+#    Weave 自己已保存的设置（summary-config）仍在之后合并并优先。
+- id: compaction-weave-gate
+  name: dsh-compaction-weave
+  config:
+    mode: replace
+    engine:
+      auto: true
+      thresholdRatio: 0.8
+      retainTokens: null
+      compactionRetries: 1
+
+# 2) Weave 自带的 inject 只加给官方预设，没覆盖 flash 预设行；本插件自身不做运行时改写。
+#    给两个 flash preset 行补上等待 compactionWeaveGate 的依赖，保证 Weave gate 先注册再解析，
+#    避免 flash 行先完成解析而绕过 Weave 接管。0.4.3 的这两行没有自己的 inject，替换安全。
+- id: preset-flash-lean-ptc-v3-5
+  inject: [compactionWeaveGate]
+- id: preset-flash-lean-ptc-v3-5-balance
+  inject: [compactionWeaveGate]
+
+# 3) 本插件自身的空入口；实际行为全部由上面的 bundle patch 完成。
+- insert:
+    - id: dsh-weave-compaction-guard
+      name: '@dsh-external/dsh-weave-compaction-guard'

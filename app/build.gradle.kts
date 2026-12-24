@@ -7,16 +7,20 @@ android {
     namespace = "com.dsh.launcher"
     // compileSdk=35：与现有本地 SDK 环境匹配（android-36 platform 需另行下载）；
     // 代码未使用 API 36 特性，androidx 依赖（appcompat/material/core-ktx）均支持 35。
-    compileSdk = 35
-    buildToolsVersion = "35.0.0"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.dsh.launcher"
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 321
-        versionName = "4.26.0"
+        versionCode = 322
+        versionName = "4.27.0"
     }
 
     buildTypes {
@@ -81,10 +85,11 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // Miuix 0.7.2 是仍与 AGP 9.0 内置 Kotlin 2.2.10 兼容的稳定聚合构件（Apache-2.0）。
-    implementation("top.yukonga.miuix.kmp:miuix:0.7.2")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.compose.foundation:foundation:1.9.3")
+    // Miuix Android 模块按技能锁定 0.9.5-rc06；Compose 1.13 由官方构件传递。
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc06")
+    implementation("androidx.activity:activity-compose:1.13.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

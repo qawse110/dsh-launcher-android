@@ -42,9 +42,38 @@ sealed class PetSource {
     data class Folder(val dir: File) : PetSource()
 }
 
-/** 解码后的精灵表（已按屏幕密度采样），cellW/cellH 为采样后的单元格尺寸。 */
-class CodexPetAtlas(val bitmap: Bitmap, val cellW: Int, val cellH: Int) {
+/**
+ * 解码后的精灵表（已按屏幕密度采样）。cellW/cellH 为采样后的单元格尺寸；
+ * rowBounds 缓存每行动画所有帧的不透明轮廓（格内坐标），用于紧贴实际轮廓建窗与命中。
+ */
+class CodexPetAtlas(val bitmap: Bitmap, val cellW: Int, val cellH: Int, val columns: Int = 8) {
     val rows: Int get() = if (cellH > 0) bitmap.height / cellH else 0
+
+    private val boundsCache = HashMap<Int, VisualBounds?>()
+
+    /** 指定动画行的可见轮廓并集；全透明/越界返回整格兜底。 */
+    fun rowBounds(row: Int): VisualBounds {
+        val safeRow = row.coerceIn(0, maxOf(0, rows - 1))
+        synchronized(boundsCache) {
+            if (boundsCache.containsKey(safeRow)) return boundsCache[safeRow] ?: fullCell()
+        }
+        val cellCount = this.columns.coerceAtLeast(1)
+        val scanned = AlphaBoundsScanner.scanCells(bitmap, cellW, cellH, safeRow, cellCount)
+        synchronized(boundsCache) { boundsCache[safeRow] = scanned }
+        return scanned ?: fullCell()
+    }
+
+    /** 待机轮廓：窗口初始大小与角色基准缩放都按它计算。 */
+    fun idleBounds(): VisualBounds = rowBounds(0)
+
+    fun fullCell(): VisualBounds = VisualBounds(0, 0, cellW, cellH)
+
+    fun alphaAt(row: Int, col: Int, x: Int, y: Int): Boolean {
+        if (cellW <= 0 || cellH <= 0) return false
+        val px = col * cellW + x
+        val py = row * cellH + y
+        return AlphaBoundsScanner.isOpaque(bitmap, px, py)
+    }
 }
 
 object CodexPetStore {
@@ -200,7 +229,7 @@ object CodexPetStore {
                     }
                     val bmp = BitmapFactory.decodeStream(second, null, opts) ?: return null
                     // 网格按解码前的基准单元格除以采样倍数，v1/v2/自定义表都一致
-                    CodexPetAtlas(bmp, baseCellW / sample, baseCellH / sample)
+                    CodexPetAtlas(bmp, baseCellW / sample, baseCellH / sample, if (cols > 0) cols else 8)
                 }
             }
         } catch (e: Exception) {

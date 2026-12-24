@@ -3,28 +3,13 @@ package com.dsh.launcher.ui
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.IBinder
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.EditText
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.google.android.material.color.DynamicColors
-import java.io.File
+import androidx.compose.runtime.mutableStateOf
+import java.util.ArrayDeque
 import kotlin.concurrent.thread
 import com.dsh.launcher.core.*
 import com.dsh.launcher.overlay.*
@@ -33,7 +18,6 @@ import com.dsh.launcher.tts.*
 import com.dsh.launcher.ui.*
 import com.dsh.launcher.ui.miuix.components.MiuixConsoleScreen
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
-import com.dsh.launcher.R
 
 /**
  * 内置命令控制台（基于 Java ProcessBuilder，不依赖受限的 PTY 原生库）。
@@ -44,13 +28,8 @@ import com.dsh.launcher.R
  */
 class ConsoleActivity : AppCompatActivity() {
 
-    private lateinit var output: TextView
-    private lateinit var input: EditText
-    private lateinit var stateView: TextView
-    private lateinit var servicePill: TextView
-    private lateinit var outputScroll: ScrollView
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val cmdHistory = ArrayDeque<String>()
+    private val cmdHistory = ArrayList<String>()
     private var histCursor = -1
     private val servicePoll = object : Runnable {
         override fun run() {
@@ -59,6 +38,9 @@ class ConsoleActivity : AppCompatActivity() {
         }
     }
     private val sb = StringBuilder()
+    private val outputLines = ArrayDeque<ConsoleLineUi>()
+    private var outputLineChars = 0
+    private var nextOutputLineId = 0L
     private var consoleUi by mutableStateOf(ConsoleUiState())
     private var consoleInput by mutableStateOf("")
 
@@ -70,9 +52,7 @@ class ConsoleActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
-        Ui.applyDynamicColors(this)
         AppLog.init(this)
         loadHistory()
         setMiuixContent {
@@ -146,174 +126,18 @@ class ConsoleActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(servicePoll)
     }
 
-    private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
-            setPadding(dp(20), dp(12), dp(20), dp(8))
-        }
-        root.addView(Ui.subpageHeader(
-            this, "命令控制台", "内置 Termux · 实时输出",
-            onBack = { finish() }
-        ), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        servicePill = Ui.badge(this, "检测中", Ui.TEXT_SECONDARY)
-        stateView = Ui.badge(this, "空闲", Ui.TEXT_SECONDARY)
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(servicePill)
-            addView(View(this@ConsoleActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(stateView)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
-
-        val quick = Ui.flowRow(this).apply {
-            setPadding(0, 0, 0, 0)
-            chipSpacingVertical = dp(6)
-        }
-        val advancedBtn = Ui.statusChip(this, "高级工具", Ui.TEXT_SECONDARY)
-        quick.addView(Ui.statusChip(this, "启动服务", Ui.BRAND) { runDshFlow(startOnly = true) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
-        quick.addView(Ui.statusChip(this, "重启", Ui.BRAND) { confirmRestartDsh() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
-        quick.addView(Ui.statusChip(this, "停止", Ui.DANGER) { confirmStopDsh() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
-        quick.addView(Ui.statusChip(this, "服务状态", Ui.TEXT_SECONDARY) { checkServiceStatus() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
-        quick.addView(advancedBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(quick, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-
-        val outputCard = Ui.card(this, radiusDp = 20, background = Ui.SURFACE_CONTAINER_LOW,
-            stroke = Ui.withAlpha(Ui.OUTLINE, 0x99), elevationDp = 0f).apply {
-            setContentPadding(dp(10), dp(6), dp(10), dp(8))
-        }
-        val outputCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        outputCol.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@ConsoleActivity).apply {
-                text = "输出"
-                textSize = 12f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(Ui.TEXT_SECONDARY)
-                letterSpacing = 0.06f
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(Ui.iconButton(this@ConsoleActivity, R.drawable.ic_ux_copy, "复制全部输出", { copyOutput() }, tint = Ui.TEXT_SECONDARY, tonal = false))
-            addView(Ui.iconButton(this@ConsoleActivity, R.drawable.ic_ux_clear, "清空屏幕输出", { clearOutput() }, tint = Ui.TEXT_SECONDARY, tonal = false), LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
-        })
-        output = TextView(this).apply {
-            setTextColor(0xFFDDE3ED.toInt())
-            textSize = 13f
-            setTypeface(android.graphics.Typeface.MONOSPACE)
-            setLineSpacing(dp(3).toFloat(), 1f)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setTextIsSelectable(true)
-        }
-        outputScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = false
-            addView(output, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        outputCol.addView(outputScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        outputCard.addView(outputCol, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(outputCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(12) })
-
-        val advancedPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            background = Ui.rounded(this@ConsoleActivity, Ui.SURFACE_CONTAINER, 18, Ui.withAlpha(Ui.OUTLINE, 0x99))
-            setPadding(dp(12), dp(10), dp(12), dp(12))
-        }
-        advancedPanel.addView(TextView(this).apply {
-            text = "高级工具 · Node、终端、插件与更新"
-            textSize = 12f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(dp(2), 0, dp(2), dp(8))
-        })
-        val nodeBtn = Ui.button(this, "Node 版本", { runNodeCmd() }, filled = false)
-        val termBtn = Ui.button(this, "打开终端", {
-            thread {
-                if (!TermuxRuntime.isReady(this@ConsoleActivity)) {
-                    appendLine(">> 准备内置 Termux 环境（首次约 10~60 秒）…")
-                    try {
-                        TermuxRuntime.ensureExtracted(this@ConsoleActivity) { msg -> appendLine(msg) }
-                        TermuxRuntime.ensureHarnessTools(this@ConsoleActivity) { msg -> appendLine(msg) }
-                        appendLine(">> 打开终端…")
-                    } catch (t: Throwable) {
-                        appendLine("✗ Termux 准备失败：" + t.message + "，将回退系统 sh")
-                        android.util.Log.e("Console", "termux ensure failed", t)
-                    }
-                } else {
-                    TermuxRuntime.ensureHarnessTools(this@ConsoleActivity) { msg -> appendLine(msg) }
-                }
-                runOnUiThread { startActivity(Intent(this@ConsoleActivity, TerminalActivity::class.java)) }
-            }
-        }, filled = false)
-        val pluginBtn = Ui.button(this, "插件管理", {
-            startActivity(Intent(this@ConsoleActivity, PluginManagerActivity::class.java))
-        }, filled = false)
-        val updateBtn = Ui.button(this, "检查更新", { startUpdateCheck(true) }, filled = false)
-        val updateNextBtn = Ui.button(this, "更新 next（预发布）", { startUpdateCheckNext(true) }, filled = false)
-        val clearHistoryBtn = Ui.button(this, "清空命令历史", { confirmClearHistory() }, filled = false)
-        val closeBtn = Ui.button(this, "退出控制台", { finish() }, filled = false, color = Ui.DANGER)
-        advancedPanel.addView(Ui.buttonGrid(this, listOf(nodeBtn, termBtn, pluginBtn, updateBtn, updateNextBtn, clearHistoryBtn, closeBtn), columns = 2))
-        root.addView(advancedPanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        advancedBtn.setOnClickListener {
-            val show = advancedPanel.visibility != View.VISIBLE
-            advancedPanel.visibility = if (show) View.VISIBLE else View.GONE
-            advancedBtn.text = if (show) "收起工具" else "高级工具"
-            advancedBtn.contentDescription = if (show) "收起高级工具" else "展开高级工具"
-            if (show) outputScroll.post { outputScroll.fullScroll(View.FOCUS_DOWN) }
-        }
-
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        input = EditText(this).apply {
-            hint = "输入命令…"
-            textSize = 14f
-            setTextColor(Ui.TEXT_PRIMARY)
-            setHintTextColor(Ui.TEXT_MUTED)
-            background = Ui.rounded(this@ConsoleActivity, Ui.SURFACE_INPUT, 14, Ui.withAlpha(Ui.OUTLINE, 0xCC))
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            setSingleLine(true)
-            maxLines = 1
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-            contentDescription = "命令输入框"
-            setOnEditorActionListener { _, actionId, event ->
-                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
-                    actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
-                    actionId == android.view.inputmethod.EditorInfo.IME_NULL ||
-                    (event != null && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN)
-                ) {
-                    execInput()
-                    true
-                } else false
-            }
-        }
-        inputRow.addView(input, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(6) })
-        val prev = Ui.iconButton(this, R.drawable.ic_ux_up, "上一条历史命令", { historyPrev() }, tint = Ui.TEXT_SECONDARY)
-        val next = Ui.iconButton(this, R.drawable.ic_ux_down, "下一条历史命令", { historyNext() }, tint = Ui.TEXT_SECONDARY)
-        val runBtn = Ui.button(this, "运行", { execInput() }, filled = true, compact = true).apply {
-            textSize = 14f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            contentDescription = "运行输入的命令"
-        }
-        inputRow.addView(prev, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(4) })
-        inputRow.addView(next, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(6) })
-        inputRow.addView(runBtn, LinearLayout.LayoutParams(dp(82), dp(48)))
-        root.addView(inputRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        return root
-    }
-
     private fun copyOutput() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("DSH 控制台输出", sb.toString()))
-        android.widget.Toast.makeText(this, "已复制控制台输出", android.widget.Toast.LENGTH_SHORT).show()
+        com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("已复制控制台输出")
     }
 
     private fun clearOutput() {
         sb.setLength(0)
-        consoleUi = consoleUi.copy(output = "")
-        android.widget.Toast.makeText(this, "已清屏（日志文件未删除）", android.widget.Toast.LENGTH_SHORT).show()
+        outputLines.clear()
+        outputLineChars = 0
+        consoleUi = consoleUi.copy(lines = emptyList())
+        com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("已清屏（日志文件未删除）")
     }
 
     private fun checkServiceStatus() {
@@ -362,7 +186,7 @@ class ConsoleActivity : AppCompatActivity() {
                 cmdHistory.clear()
                 histCursor = -1
                 consolePrefs().edit().remove(KEY_HISTORY).apply()
-                android.widget.Toast.makeText(this, "已清空命令历史", android.widget.Toast.LENGTH_SHORT).show()
+                com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("已清空命令历史")
             }
         }
     }
@@ -428,7 +252,7 @@ class ConsoleActivity : AppCompatActivity() {
 
     private fun confirmClearHistory() {
         if (cmdHistory.isEmpty()) {
-            android.widget.Toast.makeText(this, "还没有可清空的命令历史", android.widget.Toast.LENGTH_SHORT).show()
+            com.dsh.launcher.ui.miuix.components.MiuixFeedback.show("还没有可清空的命令历史")
             return
         }
         consoleUi = consoleUi.copy(confirm = ConsoleConfirmUi(
@@ -599,12 +423,19 @@ class ConsoleActivity : AppCompatActivity() {
     }
 
     private fun appendLine(line: String) {
-        val display = if (line.length > 200) line.take(197) + "…" else line
+        // 单行只防御异常超长输出；结构化行列表保持最新、按字符总量回收旧行，避免每次重组渲染整段日志。
+        val display = if (line.length > 1200) line.take(1197) + "…" else line
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             sb.append(display).append("\n")
             if (sb.length > 240_000) sb.delete(0, sb.length - 120_000)
-            consoleUi = consoleUi.copy(output = sb.toString())
+            outputLines.addFirst(ConsoleLineUi(nextOutputLineId++, display))
+            outputLineChars += display.length
+            while (outputLines.size > 3000 || outputLineChars > 400_000) {
+                val removed = outputLines.removeLast()
+                outputLineChars -= removed.text.length
+            }
+            consoleUi = consoleUi.copy(lines = outputLines.toList())
         }
     }
 

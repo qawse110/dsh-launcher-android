@@ -6,9 +6,9 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.26.0**（versionCode 321）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.27.0**（versionCode 322）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
-- 架构：AGP 9.0 / Kotlin / Gradle 8.x · minSdk 24 / targetSdk 28 / compileSdk 35
+- 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
 ## 目录
 
@@ -131,6 +131,7 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 - **拖动**：轻放 = 记停靠位（家）；用力抛出 = 抛物坠落、撞墙反弹、自动走回停靠位；未设家默认贴地；拖动到底部垃圾桶停留 ≥0.35 秒关闭悬浮窗。
 - **闲时冒泡**：dsh 空闲时每 2.5~5 分钟随机台词（可关）。
 - **外观**：大小（小/中/大）、气泡开关、名称开关；气泡独立悬浮窗、宽度有上限、朝停靠边自动翻转。
+- **多分辨率与轮廓适配**：Codex 与 DSH-Go 共用同一套“可见身体高度”三档：小 56dp / 中 76dp / 大 100dp（参考机 360×760dp），再按物理屏幕（`getRealMetrics`，不是扣除系统栏的可用区）短边与高度相对参考机等比缩放（0.5×~1.7×），以屏高 24% 封顶、28dp 保底。尺寸按**当前动画帧的不透明像素轮廓**求解，不按整格/整张 canvas：透明留白不参与高度、窗口、命中或拖动；Codex 按行、DSH-Go 按动画取帧并集收紧窗口，切换挥手/跳跃/道具时窗口随之变化但角色缩放不变。Android 悬浮窗本身只能是矩形，透明像素无法真正点穿给桌面，但矩形外的空白不会拦截点击、也不会触发拖动。屏幕宽高/密度参与窗口重建键与图集解码缓存键，切换分辨率、密度、横竖屏或分屏后自动按新像素重建，旧坐标夹紧回屏内；设置页预览与真实悬浮窗共用同一套尺寸/轮廓规则。
 - **发声**：双引擎（系统 TTS / Edge 在线）；状态台词 + 气泡变化全文朗读（≥5 秒节流）。
 - **动作映射**：空闲 → `idle`；思考/输出 → `review`/`waiting`；调工具 → `running`；完成 → `jumping` 庆祝；出错 → `failed`。动画行切换带 ≈2 秒稳定窗口防抖动；待机每 20~45 秒随机挥手。
 - **导入社区桌宠包**：设置页「导入桌宠包」选择含 `pet.json` + `spritesheet.webp/.png`（8x9 精灵表）的文件夹，或复制到 `/sdcard/Download/DshLauncher/codex-pets/` 后刷新列表。来源：<https://codexpet.top>、<https://petdex.dev> 等。
@@ -182,15 +183,35 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **边界**：已验证最终APK在线安装、在线更新、显式检查更新不重复写、失败保留旧版、新版配置页真实加载与仅回环监听。未验证/未做：Magpie 登录、供应商API Key输入、模型配置保存、实际网关转发；Android 13+保活与完整软键盘流程；v0.1.7063运行时key落盘与退出清理重测。安全整改的 Support 登录与平台/fork回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
 
 
-## Miuix 全界面迁移（当前源码）
+## v4.27.0 Miuix 0.9.5-rc06、桌宠轮廓与 Weave 保护插件（versionCode 322）
 
-原生启动器页面已从手写 Android View 迁移到 [Miuix 0.7.2](https://github.com/compose-miuix-ui/miuix)（Apache-2.0，Compose Multiplatform）。选择该稳定聚合版本是因为上游最新 0.9.5-rc06 需要 Kotlin 2.5 / Compose 1.13；本仓库当前 AGP 9.0 内置 Kotlin 2.2.10 与其元数据不兼容。版本固定为 `top.yukonga.miuix.kmp:miuix:0.7.2`，并启用 Kotlin Compose 编译器插件 2.2.10。
+本版包含 Miuix 0.9.5-rc06 全界面升级、桌宠可见尺寸与轮廓统一、真实创意工坊桌宠包验证、DSH WebView 空白修复与 Weave 压缩偏好保护插件。
 
-- **覆盖范围**：主界面、设置、预装选择、插件管理、控制台、悬浮窗/桌宠设置、宠物创意工坊均使用 Miuix 页面骨架、卡片、按钮、开关、输入框、状态徽标、进度条和确认弹窗。主界面、控制台、插件、悬浮窗设置和工坊把业务状态投影为不可变 Compose 状态；Activity 仍负责服务、安装、CLI、配置与生命周期。
-- **专用视图保留**：DSH Web 页面本体、TerminalView/PTY 与桌宠绘制不迁移；WebView 与终端只用 Miuix 重新承载外壳（加载/错误卡、标题/状态、工具栏和快捷键条），通过 `AndroidView` 复用原实例，避免破坏会话、键盘、返回手势和输入语义。
-- **主题**：跟随系统浅/深色。Android 12+ 使用系统壁纸动态色；旧系统回退到品牌蓝种子的可读色板。不再让旧 Material 组件伪装成 Miuix，也不通过仅改颜色来冒充迁移。
-- **验证（当前源码，2026-12-22）**：全量 JVM `:app:testDebugUnitTest` 为 27 个测试类、**199/199**，failures=0、errors=0、skipped=0；`:app:testDebugUnitTest :app:assembleDebug` BUILD SUCCESSFUL。Debug APK **92,007,544 bytes**，SHA-256 `d846c8a099676c0341cf54e39a4c84042106cb36f18c8fd38e96caf165b17c56`；`adb install -r` 成功并覆盖安装到 Android 11 arm64 真机。
-- **真机检查**：浅色下主界面自动启动并进入 WebUI，返回后可正常打开设置、控制台、插件管理、悬浮窗/桌宠、宠物创意工坊；控制台执行 `echo` 得到退出码 0；工坊加载 137 个公开条目并渲染预览；悬浮窗样式测试后恢复状态条；深色下主界面、悬浮窗设置与终端渲染正常；终端“更多”菜单弹出 Miuix 选项卡。未执行真实 LLM 模型转发，也没有把工坊条目下载安装作为验收。
+原生启动器页面已从手写 Android View 迁移到 [Miuix](https://github.com/compose-miuix-ui/miuix)（Apache-2.0，Compose Multiplatform），并升级到 **0.9.5-rc06**：`miuix-ui-android` / `miuix-preference-android` / `miuix-icons-symbol-android`。为此工具链整体升级到 JDK 21 + Gradle 9.9.3 + AGP 9.5.3（内置 Kotlin）+ Compose 编译器插件 2.5.0 + compileSdk 37.2 / buildTools 37.0.0；minSdk 24 与 targetSdk 28 不变。
+
+- **覆盖范围**：主界面、设置、预装选择、插件管理、控制台、悬浮窗/桌宠设置、宠物创意工坊全部改为 Miuix 页面骨架与官方组件：`Scaffold` + `TopAppBar`（二级页折叠大标题、根页紧凑）、`Card`/`SmallTitle` 分组、`BasicComponent` 行、`SwitchPreference`/`CheckboxPreference`/`RadioButtonPreference`、`TextField`(state) 输入、`TabRow` 页签、`Snackbar` 一次性反馈与 `OverlayDialog` 确认弹窗。Activity 只持有服务、安装、CLI、配置与生命周期等业务状态，UI 由不可变 Compose 状态投影。
+- **旧视图双轨清除**：删除手写 View 构建器、`Ui.kt`（Material 编程式 UI helper）、`DynamicColors`/`Ui.applyDynamicColors` 调用、原生 `Toast`/`AlertDialog` 与不再使用的 widget 导入（净删除约 2,600 行）。
+- **专用视图保留**：DSH Web 页面本体、TerminalView/PTY 与桌宠绘制不迁移；WebView 与终端只用 Miuix 重新承载外壳（无顶栏沉浸宿主、加载/错误覆盖层、状态行与快捷键条），通过 `AndroidView` 复用原实例，避免破坏会话、键盘、返回手势和输入语义。
+- **WebView 宿主布局修复**：`AndroidView` 以子 View 的 `LayoutParams` 决定测量方式；托管 WebView 必须显式 `MATCH_PARENT`，否则进入 wrap-content 高度模式，页面 `html/body { height:100% }` 会坍缩为 0 并被 `overflow:hidden` 裁成空白。`WebViewActivity` 与 `MagpieConfigActivity` 均已修正，并用 WebView DevTools 确认 `html/body/#root` 恢复 686px 满高、DSH 界面完整可见。
+- **主题与语义色**：单一 `MiuixTheme` + `ThemeController(ColorSchemeMode.MonetSystem)`；跟随系统浅/深色，Android 12+ 取壁纸动态色，旧系统回退品牌蓝种子。成功/警告等业务语义色集中在 `launcherSemanticColors()`，页面不再散落字面色值。
+- **交互与可访问性**：详情行统一基于 `BasicComponent`（单一语义节点、原生按压反馈、禁用时不注册点击）；操作目标 ≥48dp；edge-to-edge 下系统栏与 IME 边距由页面骨架统一处理一次，控制台在软键盘弹出时收起服务操作行以保留输出空间。
+- **构建工具链**：Gradle 9.9.3 / AGP 9.5.3 / Compose 编译器插件 2.5.0 / JDK 21 / compileSdk 37.2 / buildTools 37.0.0；`.github/workflows` 的 CI、Build APK、Release 均已同步 JDK 21 与 `platforms;android-37.2 build-tools;37.0.0`。
+- **验证（当前源码，2026-12-24，含 Weave 保护插件）**：`./gradlew :app:testDebugUnitTest :app:assembleDebug` BUILD SUCCESSFUL；全量 JVM **35 个测试类、239/239**，failures=0、errors=0、skipped=0（桌宠轮廓相关新增 19 项；本轮 Weave 保护插件新增 `WeaveCompanionPolicyTest` 8 项、`WeaveCompanionSyncTest` 7 项、`WeaveCompanionContractTest` 4 项）。Debug APK **92,445,887 bytes**，SHA-256 `0dc9d92f6a50725cb9f52ef40346fa96ea7a914f56ef4984160caf374c7026c9`；该 Debug 包为 v4.27.0（322）本地验收包；正式签名 APK 信息见下文发布记录。
+- **真实桌宠包真机抽查（1080×2280 @480，中号，76dp 可见身体）**：通过应用内创意工坊安装真实包 `airui` v1.0.0（`files/dshgo-pets/6ead32c26ee9fdfa`，canvas 48×36、contentBox 31×27），其待机墨迹仅 27 美术像素高。修正后尺度按待机墨迹高度求解、窗口只并入实际绘制的轮廓（未镜像动画不再并入镜像空间）：DSH-Go `爱芮` 窗口 **178×229 px**，Codex 内置默认桌宠窗口 **129×229 px**，同档可见高度一致（均为 229px，差 0px）。点击 Codex 身体中心后采样到窗口由 `129×229 @[12,1910]` 变为 `129×222 @[12,1917]`，底边 2139 与水平中心保持，说明动作轮廓变化只裁窗口、不缩放角色。Codex 从透明角落拖拽后窗口仍为 `129×229 @[12,1910]`，从身体拖拽则移动到 `[939,1910]`，松手落位后气泡 `[733,1826]-[1068,1898]` 仍贴在桌宠上方。早前对 DSH-Go 爱芮点击时也观察到 `178×229 → 195×229 / 262×229` 的动作轮廓变化（最终版仅修正镜像合并且保持非镜像结果）。**未做真机复测**：小/大档、多分辨率 `wm size`/`wm density` 下的轮廓窗口、全部动作行；多分辨率主要由 `PetDisplaySizingTest` 与既有尺寸换算覆盖。
+- **真机检查（Android 11 arm64）**：主界面浅/深色、设置页大标题滚动折叠、插件管理（含日志展开/收起与复制 Snackbar 只显示一次、返回后不重播）、控制台（软键盘弹出时输出与输入不被遮挡、`echo miumix` 退出码 0）、悬浮窗设置三页签与卡片预览、终端（PTY 正常出提示符、按键条与提示区可见）、OverlayDialog 破坏性确认按钮布局均正常。未验证：弱网首装完整流程、真实 LLM 转发、平板/折叠屏与超大字号。
+### Weave 压缩偏好保护插件（自动配套）
+
+在首装或之后安装可选 `dsh-compaction-weave@0.8.25`（上下文压缩）时，启动器自动配对随 APK 分发的本地补丁插件 `@dsh-external/dsh-weave-compaction-guard@0.1.0`。它不占 `PreinstallCatalog` 可勾选项，不改上游 npm 包，也不修改用户 `cordis.patch.yml`。
+
+- **根因与解决**：`dsh-flash-presets@0.4.3` 在 `preset-flash-lean-ptc-v3-5`、`preset-flash-lean-ptc-v3-5-balance` 两个预设行的官方压缩引擎配置里写入 `thresholdRatio`（0.25 / 0.40）、`retainTokens` 20000、`compactionRetries` 1、`auto`；Weave 用 `{...原行 config, ...engineConfig}` 接管，原值会盖过自身默认值。保护插件的 `cordis.patch.yml` 将 Weave gate 的 `engine` 显式钉住四项：`auto=true / thresholdRatio=0.8 / retainTokens=null / compactionRetries=1`，并给两个 flash 预设顶层行补 `inject: [compactionWeaveGate]`，让 Weave gate 先注册再解析预设（原 Weave 自带 patch 只注入 5 个官方预设）。只保护这四项；`tool-result-pruner`、提示词、工具集合与 Weave 自身设置页不改。
+- **数据流与优先级**：flash 预设值仍在其自身配置/面板中计算并显示（Web 日志的 `flash-presets` 状态行仍会有 `0.25 / 20000`），但 Weave `renameOfficialRows()` 合并保护插件的 `engineConfig` 后，引擎实际采用四项受保护值；Weave 自身保存的 `summary-config` 仍在之后覆盖（实测把 Weave 设置页 `thresholdRatio` 保存为 0.6 后，运行时读取为 `{value:0.6, source:"settings"}`）。
+- **自动装配/清理**：新增纯策略 `WeaveCompanionPolicy` 与同步器 `WeaveCompanionSync`。APK 资产在 `app/src/main/assets/extra-plugins/dsh-weave-compaction-guard`（manifest、空入口 `lib/index.js`、bundle patch、README、LICENSE）。`PreinstallManager` 装完所有勾选项之后、`PluginManagerActivity` 每次扫描/操作清单前、`DshFlow` 每次仅启动/快速启动/完整安装流程启动 web 前都会对账：Weave 在 `dsh.profile.bundles` 中则复制/更新本地副本、用官方 `dsh plugin --profile web add <本地路径>` 装配，并把 companion 排到 `bundles` 最后（DSH 按 bundles 顺序叠 patch，只有在 flash 预设之后应用才能覆盖其行）；Weave 已移除则官方 `remove`、回退从 profile 清单摘除并删除 app 自有的本地副本。插件管理页把对账放在列表扫描前，所以增删插件后的刷新立即反映新状态；Weave 移除期间 DSH 未重启时可能短暂缺少 `compactionWeaveGate`，下一次启动前对账会清理。
+- **失败处理**：profile 清单缺失/损坏、资产复制失败、CLI 非零/超时均只记日志并按原状态继续，不阻断 DSH 启动，不将已装 Weave/flash 标成失败；下一次对账重试。上游若升级 Weave gate 行结构、默认值或 flash 预设 id，必须同步本插件并更新契约测试。
+- **验证（2026-12-24，当前源码）**：全量 JVM **35 suites / 239 tests / 0 failures / 0 errors / 0 skipped**，Debug APK **92,445,887 bytes**（SHA-256 见上）。真机 803SH（Android 11 arm64，1080×2280）经官方 CLI 实装 `dsh-compaction-weave@0.8.25` 与 `dsh-flash-presets@0.4.3` 后，通过启动器 `dsh_start` 实际触发自动装配：`files/.dsh/profiles/web/package.json` 出现 `@dsh-external/dsh-weave-compaction-guard` 链接依赖，bundles 最后一项为它；`node ... bin.js --profile web --dump-config` 输出显示 companion 层已 patch Weave gate 与两个 flash 预设行。运行中读取 Weave 设置 RPC：`engineActive=true`、`runtimeInfo={pluginVersion:"0.8.25", engineCount:7, unknownEngineCount:0}`、`runtimeDetails.state="ready"`、`settings.auto={value:true, source:"engine"}`、`settings.thresholdRatio={value:0.8, source:"engine"}`；保存 0.6 后变为 `{0.6, source:"settings"}`，清除后恢复 `{0.8, source:"engine"}` 且无保存配置残留。**离线契约复核**：用下载的真实 Weave 0.8.25 `renameOfficialRows()` + `resolveConfig()` 处理含 flash 原始四值的预设行：无保护时得到 `auto:false / thresholdRatio:0.25 / retainTokens:20000 / compactionRetries:1`；带入本插件实际补丁解析出的 engine 配置后得到 `auto:true / thresholdRatio:0.8 / retainTokens:null / compactionRetries:1`。
+- **生命周期实测**：Weave 移除（模拟网页插件市场绕过启动器）后重新由启动器启动：日志 `[WeaveCompanionSync] Weave 未安装，清理残留配套保护插件…`，官方 CLI 移除为 exit 0，依赖与 bundles 均不再含 companion、本地 `files/plugins/dsh-weave-compaction-guard` 已删除，DSH web 正常就绪；此前同一清理路径在保留 flash 预设时实测 `flash-presets` 仍正常加载、DSH 启动完成。只装 Weave 不装 flash 时也自动配对且启动完成（companion 保持待命）。**未在真机单独走完整首次安装器的预装勾选流程与插件管理页手动点按卸载**：这两条入口复用同一 Kotlin 同步器/编译通过，但本轮通过启动器 `dsh_start` 快速启动与官方 CLI 模拟外部增删完成端到端验证。设备测试后已移除 Weave、flash 与 companion，profile 恢复原有内置插件，未改系统设置或版本号。
+
+## v4.26.0 Miuix UI + optional Magpie DSH（versionCode 321）
+
 - **正式发布（v4.26.0，versionCode 321）**：发布提交 `51a9e3988887418edd42e99c32293620d44f9874`，附注标签 `v4.26.0`；[GitHub Release](https://github.com/qawse110/dsh-launcher-android/releases/tag/v4.26.0) 已正式发布（非草稿、非预发布；`publishedAt=2026-12-23T07:28:21Z`）。Release APK 工作流 [51275431431](https://github.com/qawse110/dsh-launcher-android/actions/runs/51275431431) 成功，主分支 CI 与 Build APK 也均成功。官方资产 `DshLauncher-v4.26.0.apk` 为 **83,670,001 字节**，SHA-256 `e34b25088e2507c11918f4fc370d127a2344048372dcd2e7dda932e5629b65ac`，与 GitHub API asset digest 及独立下载计算一致。`aapt` 核验 `versionCode=321`、`versionName=4.26.0`；`apksigner` 验证 APK Signature Scheme v2 通过，唯一签名证书 DN `CN=DshLauncher, O=dsh`，证书 SHA-256 `ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3`，与此前轮换证书一致。此处正式资产为 CI Release 签名包，与上述本地 Debug 验收包的大小、哈希和签名不同。
 
 ## v4.25.0 Magpie 在线安装与更新（versionCode 320）

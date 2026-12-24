@@ -1,0 +1,26 @@
+{
+  "name": "@dsh-external/dsh-weave-compaction-guard",
+  "version": "0.1.0",
+  "description": "Weave 压缩偏好保护：阻止 dsh-flash-presets 的 preset 行改写 dsh-compaction-weave 的阈值、保留量、重试次数与自动压缩开关。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": "0.3.0-rc.4"
+  }
+}

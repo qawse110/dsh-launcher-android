@@ -1,13 +1,8 @@
 package com.dsh.launcher.ui
 
-import android.annotation.SuppressLint
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -16,33 +11,28 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebStorage
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.dsh.launcher.R
+import androidx.compose.runtime.mutableStateOf
 import com.dsh.launcher.core.MagpieWebLauncher
 import com.dsh.launcher.ui.miuix.components.MagpieConfigMiuixScreen
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.color.DynamicColors
 
 /** 内置 Magpie 配置页：地址只从同进程内存会话读取，不经 Intent extra、不写日志；WebView 会话数据由离开时的 origin 清理。 */
 class MagpieConfigActivity : AppCompatActivity() {
     private lateinit var web: WebView
-    private lateinit var errorBox: View
-    private lateinit var errorText: TextView
     private var origin: String? = null
     private var errorMessage by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
-        Ui.applyDynamicColors(this)
         web = WebView(this)
+        // 与 WebViewActivity 相同：Compose AndroidView 需要 MATCH_PARENT，否则网页 100% 高度会塌成 0。
+        web.layoutParams = android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        )
         configureWeb()
         setMiuixContent {
             MagpieConfigMiuixScreen(
@@ -52,39 +42,8 @@ class MagpieConfigActivity : AppCompatActivity() {
         loadConfig()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun buildUi(): View {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(8), dp(18), dp(4)) }
-        val back = MaterialButton(this).apply {
-            text = "返回"; isAllCaps = false; minWidth = 0; minHeight = dp(48); textSize = 13.5f; setTextColor(Ui.TEXT_SECONDARY)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT); insetTop = 0; insetBottom = 0
-            setPadding(dp(8), 0, dp(10), 0); setIconResource(R.drawable.ic_ux_back); iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START; iconPadding = dp(6)
-            iconTint = android.content.res.ColorStateList.valueOf(Ui.TEXT_SECONDARY); contentDescription = "返回启动器设置"; setOnClickListener { finish() }
-        }
-        top.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        top.addView(TextView(this).apply { text = "Magpie 配置"; textSize = 20f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Ui.TEXT_PRIMARY) })
-        root.addView(top)
-        root.addView(TextView(this).apply { text = "本地回环服务 · 仅从本机配置"; textSize = 12f; setTextColor(Ui.TEXT_SECONDARY); setPadding(dp(22), 0, dp(22), dp(6)) })
-        val frame = FrameLayout(this)
-        web = WebView(this)
-        configureWeb()
-        frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24)); setBackgroundColor(Ui.BG) }
-        box.addView(TextView(this).apply { text = "无法显示 Magpie 配置页"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Ui.TEXT_PRIMARY); gravity = Gravity.CENTER } )
-        errorText = TextView(this).apply { textSize = 13.5f; setTextColor(Ui.TEXT_SECONDARY); gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(16)) }
-        box.addView(errorText)
-        box.addView(Ui.button(this, "重试", { loadConfig() }, filled = true).apply { contentDescription = "重试加载 Magpie 配置页" })
-        errorBox = box; errorBox.visibility = View.GONE
-        frame.addView(errorBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        return root
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
     private fun configureWeb() {
-        web.setBackgroundColor(Ui.BG)
+        web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         val s = web.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true

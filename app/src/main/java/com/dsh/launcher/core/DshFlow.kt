@@ -188,6 +188,7 @@ object DshFlow {
                 onState?.invoke("未安装")
                 return false
             }
+            reconcileWeaveCompanion(ctx, nodeDir, dshPrefix, ::fl)
             return if (quickStartWeb(ctx, nodeDir, dshPrefix, ::fl)) {
                 fl("OK 启动完成 (http://127.0.0.1:$WEB_PORT)")
                 DshUpdater.noteSuccessfulBoot(ctx, ::fl)
@@ -209,6 +210,7 @@ object DshFlow {
         val bundleApplied = !isRuntimeBundlePending(ctx)
         if (mode == Mode.INSTALL_AND_START && !forceFullInstall && isInstalled(ctx) && bundleApplied) {
             fl(">> 快速启动：已安装 dsh v${DshUpdater.currentVersion(ctx)}，跳过 npm/插件装配…")
+            reconcileWeaveCompanion(ctx, nodeDir, dshPrefix, ::fl)
             return if (quickStartWeb(ctx, nodeDir, dshPrefix, ::fl)) {
                 fl("OK 快速启动完成 (http://127.0.0.1:$WEB_PORT)")
                 DshUpdater.noteSuccessfulBoot(ctx, ::fl)
@@ -330,6 +332,8 @@ object DshFlow {
             // 3.2/4 首装可选在线插件：仅在用户确认过 pending 时执行；失败不回滚已成功的基础安装。
             // 放在 Android stub 之前，在线安装若更新了依赖，随后的兼容补丁仍会作用于最终产物。
             PreinstallManager.runPending(ctx, nodeDir, installEnv, ::fl, onState)
+            // Weave 的配套保护插件：每次安装/更新后对账，保证紧跟 Weave 且排在 profile.bundles 最后。
+            reconcileWeaveCompanion(ctx, nodeDir, dshPrefix, ::fl)
 
             fl(">> 3.5/4 Android 兼容修复…")
             val stubScript = File(ctx.filesDir, "stub-dsh.mjs")
@@ -751,4 +755,61 @@ object DshFlow {
             onLine = onLine,
         )
     )
+
+    /**
+     * 启动/更新前对账 Weave 与本地保护插件：Weave 已装配则确保保护插件已装且排最后；
+     * 已移除则清理残留。沿用官方 dsh plugin CLI，环境与 PreinstallManager 一样补上 pnpm 工具目录、
+     * TMP/TEMP，否则 Proc 继承的基础 TermuxEnv 不含 files/.tools，dsh plugin add/remove 可能找不到 pnpm。
+     * 失败只记录，不阻断启动。
+     */
+    private fun reconcileWeaveCompanion(
+        ctx: Context,
+        nodeDir: File,
+        dshPrefix: File,
+        onLog: (String) -> Unit,
+    ) {
+        val cli = dshCli(ctx)
+        if (!cli.isFile) return
+        val node = File(File(nodeDir, "bin"), "node")
+        if (!node.isFile) return
+        val tools = File(ctx.filesDir, ".tools")
+        val tmpDir = File(ctx.filesDir, "tmp").apply { mkdirs() }
+        val env = TermuxEnv.childShellEnv(
+            ctx,
+            home = ctx.filesDir,
+            tmpDir = tmpDir,
+            extraPath = listOf(
+                File(tools, "bin").absolutePath,
+                File(tools, "lib/node_modules/.bin").absolutePath,
+            ),
+        ).toMutableMap().apply {
+            put("TMP", getValue("TMPDIR"))
+            put("TEMP", getValue("TMPDIR"))
+            put("HOME", ctx.filesDir.absolutePath)
+            put("NODE_BIN", "$nodeDir/bin/node")
+            put("NPM_BIN", "$nodeDir/bin/npm")
+            put("DSH_PREFIX", dshPrefix.absolutePath)
+            put("DSH_PROFILE", "web")
+        }
+        runCatching {
+            WeaveCompanionSync.reconcile(
+                ctx = ctx,
+                runPlugin = { args, label ->
+                    onLog(">> $label")
+                    val cmd = node.absolutePath + " " + cli.absolutePath + " plugin --profile web " + args.joinToString(" ")
+                    Proc.run(
+                        ProcSpec(
+                            ctx = ctx,
+                            command = cmd,
+                            envOverrides = env,
+                            autoUnlockWxOnInstall = args.firstOrNull() == "add",
+                            timeoutSec = 120L,
+                            onLine = { line -> onLog("   [weave-guard] $line") },
+                        )
+                    )
+                },
+                log = { message -> onLog(message) },
+            )
+        }.onFailure { onLog("WARN Weave 配套插件对账异常：" + it.message) }
+    }
 }

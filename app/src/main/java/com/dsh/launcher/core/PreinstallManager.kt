@@ -115,6 +115,29 @@ object PreinstallManager {
                 onLog("FAIL [preinstall] " + item.spec + " failed (exit=" + exit + ", profileDep=" + present + ")，不影响内置服务")
             }
         }
+        // 所有勾选项装完后再对账 Weave 的配套保护插件：保证它排在 profile.bundles 最后，
+        // 这样稍后插入的 flash 预设行也会被它的 patch 层覆盖。失败只记录，不影响已装项。
+        runCatching {
+            WeaveCompanionSync.reconcile(
+                ctx = ctx,
+                runPlugin = { args, label ->
+                    onLog(">> $label (dsh plugin --profile web ${args.joinToString(" ")})")
+                    val cmd = node.absolutePath + " " + cli.absolutePath + " plugin --profile web " + args.joinToString(" ")
+                    val writing = args.firstOrNull() == "add"
+                    Proc.run(
+                        ProcSpec(
+                            ctx = ctx,
+                            command = cmd,
+                            envOverrides = effectiveEnv,
+                            autoUnlockWxOnInstall = writing,
+                            timeoutSec = 120L,
+                            onLine = { line -> onLog("   [weave-guard] $line") },
+                        )
+                    )
+                },
+                log = { message -> onLog(message) },
+            )
+        }.onFailure { onLog("WARN [preinstall] Weave 配套插件对账异常：" + it.message) }
         PreinstallStore.recordRun(ctx, results)
         val okCount = results.count { it.status != PreinstallStatus.FAILED }
         onLog("OK [preinstall] finished: " + okCount + " ok, " + (results.size - okCount) + " failed / " + results.size + " selected")

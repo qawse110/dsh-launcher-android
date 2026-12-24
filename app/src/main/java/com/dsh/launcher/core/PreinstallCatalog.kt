@@ -68,7 +68,7 @@ object PreinstallCatalog {
         ),
         PreinstallPlugin(
             "dsh-compaction-weave", "0.8.25", "上下文压缩",
-            "增量摘要并保留进度，让长会话更耐用。",
+            "增量摘要并保留进度；自动附带保护插件，隔离 flash 预设的压缩偏好改写。",
         ),
         PreinstallPlugin(
             "dsh-better-sidebar", "0.35.1", "增强侧栏",

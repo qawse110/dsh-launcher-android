@@ -1,38 +1,16 @@
 package com.dsh.launcher.pet.workshop
 
-import android.app.AlertDialog
-import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextWatcher
-import android.text.TextUtils
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.widget.Button
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
 import com.dsh.launcher.overlay.BridgePrefs
 import com.dsh.launcher.pet.dshgo.DshGoInstallMeta
-import com.dsh.launcher.pet.dshgo.DshGoInstalledPet
 import com.dsh.launcher.pet.dshgo.DshGoPetException
 import com.dsh.launcher.pet.dshgo.DshGoPetStore
 import com.dsh.launcher.pet.dshgo.DshGoReplaceConflict
-import com.dsh.launcher.ui.Ui
 import com.dsh.launcher.ui.miuix.components.PetWorkshopMiuixScreen
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
 import java.util.Locale
@@ -61,13 +39,6 @@ class PetWorkshopActivity : AppCompatActivity() {
     private val previewBitmaps = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
     private val previewFailed = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
-    private var statusView: TextView? = null
-    private var progressView: ProgressBar? = null
-    private var cancelButton: Button? = null
-    private var listContainer: LinearLayout? = null
-    private var chipsContainer: LinearLayout? = null
-    private var countView: TextView? = null
-    private var root: LinearLayout? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,24 +67,15 @@ class PetWorkshopActivity : AppCompatActivity() {
             )
         }
         if (catalog != null) {
-            showStatus("已显示本地缓存目录，正在检查公开目录更新…", Ui.TEXT_SECONDARY)
+            showStatus("已显示本地缓存目录，正在检查公开目录更新…", WorkshopTone.MUTED)
             bindCatalog()
         } else {
-            showStatus("正在获取公开宠物目录…", Ui.TEXT_SECONDARY)
+            showStatus("正在获取公开宠物目录…", WorkshopTone.MUTED)
         }
         refreshCatalog()
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt().coerceAtLeast(1)
-
-    private fun showStatus(message: String, color: Int = Ui.TEXT_SECONDARY) {
-        val tone = when (color) {
-            Ui.SUCCESS -> WorkshopTone.SUCCESS
-            Ui.WARNING -> WorkshopTone.WARNING
-            Ui.DANGER -> WorkshopTone.ERROR
-            Ui.BRAND -> WorkshopTone.ACCENT
-            else -> WorkshopTone.MUTED
-        }
+    private fun showStatus(message: String, tone: WorkshopTone = WorkshopTone.MUTED) {
         runOnUiThread {
             if (destroyed.get()) return@runOnUiThread
             workshopUi = workshopUi.copy(status = message, tone = tone)
@@ -124,7 +86,7 @@ class PetWorkshopActivity : AppCompatActivity() {
         if (refreshing) return
         refreshing = true
         runOnUiThread { if (!destroyed.get()) workshopUi = workshopUi.copy(refreshing = true) }
-        showStatus(if (catalog == null) "正在获取能力信息与公开目录…" else "正在检查公开目录更新…", Ui.TEXT_SECONDARY)
+        showStatus(if (catalog == null) "正在获取能力信息与公开目录…" else "正在检查公开目录更新…", WorkshopTone.MUTED)
         io.execute {
             val result = repo.refreshCatalog()
             runOnUiThread {
@@ -141,11 +103,11 @@ class PetWorkshopActivity : AppCompatActivity() {
                 val error = result.error
                 if (error == null) {
                     val count = catalog?.petEntries()?.size ?: 0
-                    showStatus("已加载公开目录：当前列出 " + count + " 个宠物源条目（含撤回/屏蔽记录）。", Ui.SUCCESS)
+                    showStatus("已加载公开目录：当前列出 " + count + " 个宠物源条目（含撤回/屏蔽记录）。", WorkshopTone.SUCCESS)
                 } else if (fresh != null) {
-                    showStatus("目录更新失败，继续使用本地缓存：" + error, Ui.WARNING)
+                    showStatus("目录更新失败，继续使用本地缓存：" + error, WorkshopTone.WARNING)
                 } else {
-                    showStatus("目录加载失败：" + error + "。请检查网络后重试。", Ui.DANGER)
+                    showStatus("目录加载失败：" + error + "。请检查网络后重试。", WorkshopTone.ERROR)
                 }
             }
         }
@@ -229,101 +191,6 @@ class PetWorkshopActivity : AppCompatActivity() {
         }
     }
 
-    private fun emptyCard(title: String, detail: String): View = Ui.card(this).apply {
-        addView(LinearLayout(this@PetWorkshopActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(2), dp(4), dp(2), dp(4))
-            addView(TextView(this@PetWorkshopActivity).apply {
-                text = title
-                textSize = 14f
-                setTextColor(Ui.TEXT_PRIMARY)
-            })
-            addView(TextView(this@PetWorkshopActivity).apply {
-                text = detail
-                textSize = 12f
-                setTextColor(Ui.TEXT_SECONDARY)
-                setPadding(0, dp(4), 0, 0)
-            })
-        })
-    }
-
-    private fun buildEntryCard(entry: WorkshopEntry, installed: List<DshGoInstalledPet>, selectedId: String): View {
-        val card = Ui.card(this, background = Ui.SURFACE_CONTAINER)
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-        }
-        val isInstalled = installed.any { it.meta?.workshopItemId == entry.id && it.meta?.version == entry.version && it.meta?.sha256 == entry.sha256 }
-        val isSelected = installed.any { it.meta?.workshopItemId == entry.id && it.meta?.version == entry.version && it.meta?.sha256 == entry.sha256 && it.overlayId == selectedId }
-        val thumb = ImageView(this).apply {
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            setBackgroundColor(Ui.SURFACE_INPUT)
-            contentDescription = entry.title() + " 的预览图"
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-        }
-        row.addView(thumb, LinearLayout.LayoutParams(dp(72), dp(72)).apply { rightMargin = dp(11) })
-        if (entry.preview != null) {
-            val descriptor = entry.preview
-            thumb.tag = entry.key
-            thumbs.execute {
-                val bitmap: Bitmap? = try { repo.loadPreviewBitmap(descriptor, 144) } catch (_: Exception) { null }
-                runOnUiThread {
-                    if (destroyed.get()) return@runOnUiThread
-                    if (thumb.tag == entry.key) {
-                        if (bitmap != null) thumb.setImageBitmap(bitmap)
-                        else thumb.setImageResource(android.R.drawable.ic_menu_gallery)
-                    }
-                }
-            }
-        } else {
-            thumb.setImageResource(android.R.drawable.ic_menu_gallery)
-            thumb.contentDescription = entry.title() + "，无公开预览图"
-        }
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(TextView(this).apply {
-            text = entry.title()
-            textSize = 15.5f
-            setTextColor(Ui.TEXT_PRIMARY)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        val meta = buildString {
-            if (entry.author.isNotBlank()) append("作者 ").append(entry.author)
-            if (entry.category.isNotBlank()) { if (isNotEmpty()) append(" · "); append(entry.category) }
-            if (entry.license.isNotBlank()) { if (isNotEmpty()) append(" · "); append(entry.license) }
-        }
-        if (meta.isNotBlank()) body.addView(TextView(this).apply {
-            text = meta
-            textSize = 11.5f
-            setTextColor(Ui.TEXT_SECONDARY)
-            setPadding(0, dp(2), 0, 0)
-        })
-        val details = "v" + entry.version + " · " + String.format(Locale.ROOT, "%.1f MiB", entry.size / 1048576.0) + " · id " + entry.id + if (entry.tags.isNotEmpty()) " · " + entry.tags.joinToString(" ") else ""
-        body.addView(TextView(this).apply {
-            text = details
-            textSize = 11f
-            setTextColor(Ui.TEXT_MUTED)
-            setPadding(0, dp(3), 0, dp(7))
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        val busy = installingKey != null
-        val buttonLabel = when {
-            installingKey == entry.key -> "正在下载/安装…"
-            isSelected -> "使用中 ✓"
-            isInstalled -> "重新安装"
-            else -> "下载并安装"
-        }
-        val action = Ui.button(this, buttonLabel, {
-            if (installingKey == null) confirmAndInstall(entry)
-        }, filled = !isInstalled, compact = true)
-        action.isEnabled = !busy
-        body.addView(action, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(row)
-        return card
-    }
-
     private fun confirmAndInstall(entry: WorkshopEntry) {
         if (installingKey != null) return
         pendingConfirmEntry = entry
@@ -364,7 +231,7 @@ class PetWorkshopActivity : AppCompatActivity() {
             installingKey = null
             resetProgressUi()
             workshopUi = workshopUi.copy(busy = false)
-            showStatus("已取消替换，保留现有宠物。", Ui.TEXT_SECONDARY)
+            showStatus("已取消替换，保留现有宠物。", WorkshopTone.MUTED)
             rebuildList()
         }
     }
@@ -379,7 +246,7 @@ class PetWorkshopActivity : AppCompatActivity() {
         runOnUiThread {
             if (destroyed.get()) return@runOnUiThread
             workshopUi = workshopUi.copy(busy = true, cancelVisible = true, cancelEnabled = true, progress = 0f)
-            showStatus("准备下载「" + entry.title() + "」…", Ui.TEXT_SECONDARY)
+            showStatus("准备下载「" + entry.title() + "」…", WorkshopTone.MUTED)
             rebuildList()
         }
         io.execute {
@@ -395,7 +262,7 @@ class PetWorkshopActivity : AppCompatActivity() {
                             runOnUiThread {
                                 if (!destroyed.get() && installingKey == entry.key) {
                                     workshopUi = workshopUi.copy(progress = permille / 1000f)
-                                    showStatus("正在下载并验证「" + entry.title() + "」：" + (permille / 10) + "% · " + (done / 1024) + " / " + (max / 1024) + " KiB", Ui.TEXT_SECONDARY)
+                                    showStatus("正在下载并验证「" + entry.title() + "」：" + (permille / 10) + "% · " + (done / 1024) + " / " + (max / 1024) + " KiB", WorkshopTone.MUTED)
                                 }
                             }
                         }
@@ -403,7 +270,7 @@ class PetWorkshopActivity : AppCompatActivity() {
                 }
                 if (destroyed.get() || cancelDownload.get()) throw WorkshopCancelled()
                 val zip = downloaded ?: throw WorkshopException("workshop_download", "没有取得下载文件")
-                if (existingDownload == null) showStatus("下载完成，正在校验并写入本地宠物目录…", Ui.TEXT_SECONDARY)
+                if (existingDownload == null) showStatus("下载完成，正在校验并写入本地宠物目录…", WorkshopTone.MUTED)
                 val manifest = zip.validation.manifest
                 val meta = DshGoInstallMeta(
                     installedFrom = "workshop",
@@ -426,7 +293,7 @@ class PetWorkshopActivity : AppCompatActivity() {
                     workshopUi = workshopUi.copy(busy = false)
                     if (destroyed.get()) return@runOnUiThread
                     BridgePrefs(this).setPetId(installed.overlayId)
-                    showStatus("✓ 已安装并选择「" + installed.displayName + "」v" + entry.version + "。返回桌宠设置可预览，悬浮窗下一轮会加载新宠物。", Ui.SUCCESS)
+                    showStatus("✓ 已安装并选择「" + installed.displayName + "」v" + entry.version + "。返回桌宠设置可预览，悬浮窗下一轮会加载新宠物。", WorkshopTone.SUCCESS)
                     rebuildList()
                 }
             } catch (e: DshGoReplaceConflict) {
@@ -492,7 +359,7 @@ class PetWorkshopActivity : AppCompatActivity() {
             cancelDownload.set(false)
             resetProgressUi()
             workshopUi = workshopUi.copy(busy = false)
-            showStatus("已取消下载/安装，没有改动已安装的宠物。", Ui.TEXT_SECONDARY)
+            showStatus("已取消下载/安装，没有改动已安装的宠物。", WorkshopTone.MUTED)
             rebuildList()
         }
     }
@@ -504,7 +371,7 @@ class PetWorkshopActivity : AppCompatActivity() {
             cancelDownload.set(false)
             resetProgressUi()
             workshopUi = workshopUi.copy(busy = false)
-            showStatus("安装失败：" + message, Ui.DANGER)
+            showStatus("安装失败：" + message, WorkshopTone.ERROR)
             rebuildList()
         }
     }
@@ -516,30 +383,24 @@ class PetWorkshopActivity : AppCompatActivity() {
             installingKey = null
             resetProgressUi()
             workshopUi = workshopUi.copy(busy = false)
-            showStatus("已取消替换。", Ui.TEXT_SECONDARY)
+            showStatus("已取消替换。", WorkshopTone.MUTED)
             rebuildList()
             return
         }
         cancelDownload.set(true)
         workshopUi = workshopUi.copy(cancelEnabled = false)
-        showStatus("正在取消下载…", Ui.WARNING)
+        showStatus("正在取消下载…", WorkshopTone.WARNING)
     }
 
     override fun onDestroy() {
         destroyed.set(true)
         cancelDownload.set(true)
         closePending()
-        root?.let { r ->
-            // 清理可能仍绑定在缩略图上的 Bitmap 引用，避免 Activity 泄漏。
-            clearImageTags(r)
-        }
+        previewBitmaps.clear()
+        previewFailed.clear()
         io.shutdownNow()
         thumbs.shutdownNow()
         super.onDestroy()
     }
 
-    private fun clearImageTags(view: View) {
-        if (view is ImageView) view.setImageDrawable(null)
-        if (view is ViewGroup) for (i in 0 until view.childCount) clearImageTags(view.getChildAt(i))
-    }
 }

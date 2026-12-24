@@ -84,7 +84,6 @@ class BridgeOverlayManager(
     private var nativePetView: DshGoPetView? = null
     /** 原生/Codex 请求键：id + 尺寸 + 原生安装时间，安装完新版立刻重建。 */
     private var petRequestKey: String? = null
-    private var nativeBodyDp: Int = 0
     private var nativeDragActive = false
     private var petLoadedId: String? = null
     private var petName: String = ""
@@ -98,19 +97,30 @@ class BridgeOverlayManager(
      * 极易出现「图集是 A 高度解码的、标记却是 B 高度」的错配 → 用错图集或反复重解码。
      * 把二者绑成一个值对象后，图集与高度永远同步变化。
      */
-    private class SizedAtlas(val atlas: CodexPetAtlas?, val heightDp: Int) {
+    /**
+     * 图集与其解码目标绑定。除 dp 高度外还要记密度：720×1520@2x 与 1080×2280@3x 的
+     * 短边 dp 相同，只比 dp 会让新密度继续沿用旧密度的位图（偏糊或偏大）。
+     */
+    private class SizedAtlas(val atlas: CodexPetAtlas?, val heightDp: Int, val density: Float) {
         val valid: Boolean get() = atlas != null
+        fun matches(dp: Int, density: Float): Boolean =
+            atlas != null && heightDp == dp && kotlin.math.abs(this.density - density) < 0.001f
     }
 
     /** 当前生效图集（含其解码高度）。 */
-    private var petSized: SizedAtlas = SizedAtlas(null, 120)
-    /** 内置默认图集缓存（含其解码高度）。 */
-    private var defaultSized: SizedAtlas = SizedAtlas(null, 120)
+    private var petSized: SizedAtlas = SizedAtlas(null, PetDisplaySizing.MEDIUM_VISIBLE_DP, 0f)
+    /** 内置默认图集缓存（含其解码高度与密度）。 */
+    private var defaultSized: SizedAtlas = SizedAtlas(null, PetDisplaySizing.MEDIUM_VISIBLE_DP, 0f)
 
     // 气泡独立悬浮窗（可点击，跟随宠物窗，贴边翻转朝向；其余区域触摸自然透传）
     private var petBubble: TextView? = null
     private var petBubbleAdded = false
     private var petBubbleParams: WindowManager.LayoutParams? = null
+    /** 桌宠窗口当前对应的可见轮廓尺寸；动作切换时用它把窗口裁到真实轮廓。 */
+    private var petVisualSize: OverlaySize? = null
+    private var pendingPetBounds: VisualBounds? = null
+    /** 手指按下期间冻结窗口尺寸，避免动作切换让窗口在指针下跳动。 */
+    private var petTouchActive = false
 
     private val handler = Handler(Looper.getMainLooper())
     private var downOnPet = false
@@ -392,10 +402,14 @@ class BridgeOverlayManager(
     private fun showPet(status: String, text: String, event: String?) {
         if (bp.dismissed()) return
         val wantedId = bp.petId()
-        val wantedHeight = bp.petHeightDp()
-        val nativeBody = DshGoPetStore.bodyHeightDpForSize(bp.petSize())
+        val screen = ScreenMetricsReader.read(context)
+        // 分辨率/密度不同则按屏幕短边等比适配；两种桌宠共用同一「可见身体高度」基准。
+        val wantedHeight = PetDisplaySizing.scaledVisibleHeightDp(bp.petSize(), screen)
+        val nativeBody = wantedHeight
         val nativePet = DshGoPetStore.findByOverlayId(context, wantedId)
-        val reqKey = wantedId + "|" + wantedHeight + "|" + nativeBody + "|" + (nativePet != null) + "|" + (nativePet?.meta?.installedAt ?: 0L)
+        // 屏幕尺寸进键：旋转/改分辨率/改密度后窗口按新尺寸重建，而不是沿用旧像素。
+        val reqKey = wantedId + "|" + wantedHeight + "|" + nativeBody + "|" + (nativePet != null) + "|" +
+            (nativePet?.meta?.installedAt ?: 0L) + "|" + screen.widthPx + "x" + screen.heightPx + "@" + screen.density
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
                 if (petRequestKey == reqKey) {
@@ -418,8 +432,7 @@ class BridgeOverlayManager(
             val view = DshGoPetView(context, nativePet, nativeBody)
             nativePetView = view
             petLoadedId = wantedId
-            nativeBodyDp = nativeBody
-            petSized = SizedAtlas(null, wantedHeight)
+            petSized = SizedAtlas(null, wantedHeight, screen.density)
             petName = nativePet.displayName
             petReplies = listOf(
                 "你好呀，我是" + petName + "！",
@@ -427,27 +440,31 @@ class BridgeOverlayManager(
                 "要不要点气泡打开 dsh Web 看看？",
                 "今天也要加油哦！",
             )
-            petW = view.metrics.widthPx
-            petH = view.metrics.heightPx
+            petW = view.preferredWidth
+            petH = view.preferredHeight
             petToAdd = view
         } else {
             nativePetView?.stop()
             nativePetView = null
-            nativeBodyDp = 0
-            if (petSized.atlas == null || petLoadedId != wantedId || petSized.heightDp != wantedHeight) {
+            if (petLoadedId != wantedId || !petSized.matches(wantedHeight, screen.density)) {
                 val pets = CodexPetStore.scanPets(context)
                 val pet = pets.firstOrNull { it.id == wantedId }
                     ?: pets.firstOrNull()
                     ?: CodexPetStore.defaultPet()
                 petName = pet.displayName
                 petReplies = pet.replies
-                val loaded = SizedAtlas(CodexPetStore.openAtlas(context, pet, wantedHeight), wantedHeight)
+                val loaded = SizedAtlas(
+                    CodexPetStore.openAtlas(context, pet, wantedHeight),
+                    wantedHeight,
+                    screen.density,
+                )
                 petSized = if (loaded.valid) loaded else {
-                    // 用户包加载失败时回退内置默认；默认图集按高度缓存，避免每轮重新解码。
-                    if (!defaultSized.valid || defaultSized.heightDp != wantedHeight) {
+                    // 用户包加载失败时回退内置默认；默认图集按「高度 + 密度」缓存，避免每轮重新解码。
+                    if (!defaultSized.matches(wantedHeight, screen.density)) {
                         defaultSized = SizedAtlas(
                             CodexPetStore.openAtlas(context, CodexPetStore.defaultPet(), wantedHeight),
-                            wantedHeight
+                            wantedHeight,
+                            screen.density,
                         )
                     }
                     defaultSized
@@ -456,9 +473,13 @@ class BridgeOverlayManager(
                 petLoadedId = wantedId
             }
             val atlas = petSized.atlas ?: return
-            petH = dp(wantedHeight)
-            petW = if (atlas.cellH > 0) (petH * atlas.cellW / atlas.cellH.toFloat()).toInt() else petH
-            val pet = PetOverlayView(context, atlas)
+            // 可见身体高度 → 美术像素缩放：只按待机轮廓求解一次，切换动作不改角色大小。
+            val idle = atlas.idleBounds().let { if (it.isEmpty) atlas.fullCell() else it }
+            val scale = dp(wantedHeight).toFloat() / idle.height.toFloat()
+            val pet = PetOverlayView(context, atlas, scale, idle)
+            val bounds = pet.currentVisualBounds()
+            petH = bounds.height.coerceAtLeast(1)
+            petW = bounds.width.coerceAtLeast(1)
             petView = pet
             petToAdd = pet
         }
@@ -476,6 +497,12 @@ class BridgeOverlayManager(
                 if (transientText != null) cancelTransient() else openWeb()
             }
         }
+        // 动画轮廓变化时只调整窗口裁剪与锚点，不重建 View，也不改变角色缩放。
+        val visualListener: (VisualBounds) -> Unit = { applyPetVisualBounds(it) }
+        when (petToAdd) {
+            is PetOverlayView -> petToAdd.setVisualBoundsListener(visualListener)
+            is DshGoPetView -> petToAdd.setVisualBoundsListener(visualListener)
+        }
         overlayView = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             contentDescription = "dsh 桌宠：单击互动，双击展开完整回复，快速连点 5 次它会跳起来吐槽；拖动可扔进底部垃圾桶关闭，长按切回状态条"
@@ -492,12 +519,23 @@ class BridgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            val dm = context.resources.displayMetrics
-            x = bp.petX(dm.widthPixels - dp(150))
-            y = bp.petY(dm.heightPixels - dp(420))
+            // 保存的坐标来自上一次分辨率，先按当前屏幕夹紧再落窗，避免换分辨率后桌宠跑到屏外。
+            val saved = OverlayPoint(
+                bp.petX(screen.widthPx - dp(150)),
+                bp.petY(screen.heightPx - dp(420)),
+            )
+            val clamped = OverlayGeometry.clampToScreen(
+                saved,
+                OverlaySize(petW, petH),
+                OverlaySize(screen.widthPx, screen.heightPx),
+                dp(4),
+            )
+            x = clamped.x
+            y = clamped.y
         }
         val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
         if (!added) { resetViews(); return }
+        petVisualSize = OverlaySize(petW, petH)
         petRequestKey = reqKey
         updatePet(status, text, event)
     }
@@ -646,6 +684,42 @@ class BridgeOverlayManager(
         petBubbleParams = null
     }
 
+
+    /**
+     * 把当前动画的可见轮廓应用到窗口：裁剪尺寸取 bbox 宽高，底部中心锚点保持不变，
+     * 再夹紧在屏内。只在手指未按下且轮廓尺寸真正变化时调用。
+     */
+    private fun applyPetVisualBounds(bounds: VisualBounds) {
+        if (bounds.isEmpty) return
+        if (petTouchActive) { pendingPetBounds = bounds; return }
+        val view = overlayView ?: return
+        val sprite = petView ?: nativePetView ?: return
+        val p = overlayParams ?: return
+        val current = petVisualSize
+        if (current != null && current.width == bounds.width && current.height == bounds.height) return
+        // 始终从当前窗口坐标推导脚底，拖动/抛掷/走动后轮廓变化也不会弹回旧位置。
+        val bottom = p.y + (current?.height ?: bounds.height)
+        val cx = p.x + (current?.width ?: bounds.width) / 2
+        val newX = cx - bounds.width / 2
+        val newY = bottom - bounds.height
+        val clamped = OverlayGeometry.clampToScreen(
+            OverlayPoint(newX, newY),
+            OverlaySize(bounds.width, bounds.height),
+            screenSize(),
+            dp(4),
+        )
+        val lp = (sprite.layoutParams as? LinearLayout.LayoutParams)
+            ?: LinearLayout.LayoutParams(bounds.width, bounds.height)
+        lp.width = bounds.width
+        lp.height = bounds.height
+        sprite.layoutParams = lp
+        view.requestLayout()
+        p.x = clamped.x
+        p.y = clamped.y
+        windows.update(view, p)
+        petVisualSize = OverlaySize(bounds.width, bounds.height)
+        view.post { syncBubbleWindow() }
+    }
     /** 同步气泡窗位置：优先宠物上方（留 4dp 间距）；上方放不下且下方放得下则翻到下方；
      *  两端都放不下（超长内容）→ 贴上下两端中空间更大的一端并夹紧在屏内（配合限高滚动，
      *  保证全文可读且不再把气泡压到宠物身上）；水平朝屏幕内侧对齐并夹紧在屏内。 */
@@ -655,8 +729,9 @@ class BridgeOverlayManager(
         val p = overlayParams ?: return
         val v = overlayView ?: return
         val pp = petBubbleParams ?: return
-        val petW = v.width
-        val petH = v.height
+        // 轮廓调整后父容器布局可能尚未提交：优先用记录的目标尺寸，避免气泡按旧矩形定位。
+        val petW = petVisualSize?.width ?: v.width
+        val petH = petVisualSize?.height ?: v.height
         if (petW == 0 || petH == 0) return
         val bw = b.width
         val bh = b.height
@@ -881,7 +956,6 @@ class BridgeOverlayManager(
         nativePetView?.stop()
         nativePetView = null
         petRequestKey = null
-        nativeBodyDp = 0
         nativeDragActive = false
         petSpeaker.resetTransientState()
         pendingRow = -1
@@ -897,6 +971,9 @@ class BridgeOverlayManager(
         overlayParams = null
         petView = null
         petBubble = null
+        petVisualSize = null
+        pendingPetBounds = null
+        petTouchActive = false
     }
 
     /** 长按切换状态条/桌宠模式，下次状态轮询（≤1s）生效。 */
@@ -998,6 +1075,7 @@ class BridgeOverlayManager(
         val view = overlayView ?: return@OnTouchListener false
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
+                petTouchActive = true
                 stopFall()
                 stopWalk()
                 moveSamples.clear()
@@ -1013,6 +1091,10 @@ class BridgeOverlayManager(
                 true
             }
             MotionEvent.ACTION_MOVE -> {
+                // 从透明留白按下时不进入拖动/垃圾桶，避免“点空白却把桌宠拖走”。
+                // 状态条样式整条可点可拖，不受桌宠轮廓限制。
+                val petStyle = (builtStyle ?: bp.overlayStyle()) == "pet"
+                if (!OverlayGeometry.allowsDrag(if (petStyle) "pet" else "pill", downOnPet)) return@OnTouchListener true
                 val dx = event.rawX - dragStartTouchX
                 val dy = event.rawY - dragStartTouchY
                 if (!dragMoved && (Math.abs(dx) > dragSlop || Math.abs(dy) > dragSlop)) {
@@ -1052,6 +1134,7 @@ class BridgeOverlayManager(
             }
             MotionEvent.ACTION_UP -> {
                 stopFall()
+                petTouchActive = false
                 if (nativeDragActive) {
                     nativeDragActive = false
                     nativePetView?.onDragEnd()
@@ -1061,14 +1144,15 @@ class BridgeOverlayManager(
                 hideTrash()
                 view.alpha = 1f
                 if (!dragMoved) {
-                    if (SystemClock.uptimeMillis() - downAt >= longPressToggleMs) {
-                        toggleStyle()
+                    val petStyle = (builtStyle ?: bp.overlayStyle()) == "pet"
+                    if (!petStyle) {
+                        // 状态条：整条可点开 Web；长按任意位置切回桌宠。
+                        if (SystemClock.uptimeMillis() - downAt >= longPressToggleMs) toggleStyle() else openWeb()
                     } else if (downOnPet) {
-                        showTapFeedback(event.x, event.y)
-                    } else if ((builtStyle ?: bp.overlayStyle()) != "pet") {
-                        openWeb() // 状态条整条可点击打开 Web
+                        // 桌宠：长按身体切换状态条，短按互动；透明留白不响应。
+                        if (SystemClock.uptimeMillis() - downAt >= longPressToggleMs) toggleStyle()
+                        else showTapFeedback(event.x, event.y)
                     }
-                    // 桌宠模式空白区域：不响应（不打开 Web）
                 } else if (dropped) {
                     // 拖进垃圾桶：关闭悬浮窗（下次启动/重置可重新显示）
                     bp.setDismissed(true)
@@ -1076,6 +1160,7 @@ class BridgeOverlayManager(
                 } else {
                     finishDrag(p, view, estimateThrowSpeed())
                 }
+                pendingPetBounds?.let { pending -> pendingPetBounds = null; applyPetVisualBounds(pending) }
                 true
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -1094,6 +1179,8 @@ class BridgeOverlayManager(
                 }
                 dragMoved = false
                 moveSamples.clear()
+                petTouchActive = false
+                pendingPetBounds?.let { pending -> pendingPetBounds = null; applyPetVisualBounds(pending) }
                 true
             }
             else -> false
@@ -1174,7 +1261,8 @@ class BridgeOverlayManager(
         p.y = target.y
         windows.update(view, p)
         if (style == "pet") petVisualIdle()
-        syncBubbleWindow()
+        // 等 WindowManager 完成本轮布局再定位气泡，避免读取到旧的子 View 尺寸。
+        view.post { syncBubbleWindow() }
     }
 
     private fun savePosition(p: WindowManager.LayoutParams) {
@@ -1363,7 +1451,7 @@ class BridgeOverlayManager(
     private fun isTapOnPet(x: Float, y: Float): Boolean {
         nativePetView?.let { return it.hitTest(x, y) }
         val pet = petView ?: return false
-        return pet.left <= x && x <= pet.right && pet.top <= y && y <= pet.bottom
+        return pet.alphaHitTest(x, y)
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()

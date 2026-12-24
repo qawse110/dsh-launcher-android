@@ -89,10 +89,12 @@ class OverlayPreviewView(context: Context) : FrameLayout(context) {
             })
         }
         if (atlas != null && atlas.cellH > 0) {
-            val h = dp(petHeightDp.coerceIn(64, 180))
-            val w = (h * atlas.cellW / atlas.cellH.toFloat()).toInt().coerceAtLeast(dp(48))
-            val sprite = PetOverlayView(context, atlas)
-            column.addView(sprite, LinearLayout.LayoutParams(w, h))
+            val target = dp(petHeightDp.coerceIn(48, 260))
+            val idle = atlas.idleBounds().let { if (it.isEmpty) atlas.fullCell() else it }
+            val scale = target.toFloat() / idle.height.toFloat()
+            val sprite = PetOverlayView(context, atlas, scale, idle)
+            val bounds = sprite.currentVisualBounds()
+            column.addView(sprite, LinearLayout.LayoutParams(bounds.width.coerceAtLeast(1), bounds.height.coerceAtLeast(1)))
             sprite.play(PetOverlayView.ROW_IDLE)
         } else {
             column.addView(TextView(context).apply {
@@ -160,7 +162,7 @@ class OverlayPreviewView(context: Context) : FrameLayout(context) {
         }
         if (installed != null) {
             val sprite = DshGoPetView(context, installed, bodyDp)
-            column.addView(sprite, LinearLayout.LayoutParams(sprite.metrics.widthPx, sprite.metrics.heightPx))
+            column.addView(sprite, LinearLayout.LayoutParams(sprite.preferredWidth, sprite.preferredHeight))
             sprite.onForceIdle()
             contentDescription = "DSH-Go 桌宠预览：" + installed.displayName + if (showBubble) "，" + bubbleText.ifBlank { "已关闭状态气泡" } else "，已关闭状态气泡"
         } else {

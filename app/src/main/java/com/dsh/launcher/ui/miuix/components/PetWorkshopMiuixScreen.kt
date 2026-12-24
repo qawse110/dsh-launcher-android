@@ -3,7 +3,6 @@ package com.dsh.launcher.ui.miuix.components
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import com.dsh.launcher.pet.workshop.WorkshopEntryUi
 import com.dsh.launcher.pet.workshop.WorkshopTone
 import com.dsh.launcher.pet.workshop.WorkshopUiState
+import com.dsh.launcher.ui.miuix.theme.launcherSemanticColors
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -49,48 +49,49 @@ internal fun PetWorkshopMiuixScreen(
         onBack = onBack,
         actions = { TextButton("刷新", onClick = onRefresh, enabled = !state.refreshing && !busy) },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 6.dp)) {
-            PageIntro(
-                null,
-                "公开目录 · 只读访问",
-                "浏览公开 DSH-Go 宠物。安装需要联网下载并通过 ZIP、pack.json、PNG 与帧网格校验；宠物包只写入应用私有目录。这里不会登录、收藏、投稿或上传内容。",
-            )
-            TextField(
+        Column(Modifier.fillMaxSize().padding(padding).padding(top = 4.dp, bottom = 8.dp)) {
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                PageIntro(
+                    null,
+                    "公开目录 · 只读访问",
+                    "浏览公开 DSH-Go 宠物。安装需要联网下载并通过 ZIP、pack.json、PNG 与帧网格校验；宠物包只写入应用私有目录。这里不会登录、收藏、投稿或上传内容。",
+                )
+            }
+            MiuixInputField(
                 value = state.query,
                 onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth(),
                 label = "搜索名称、作者、分类或标签",
-                singleLine = true,
             )
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 state.categories.forEach { category ->
-                    Box(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(top.yukonga.miuix.kmp.basic.ButtonDefaults.CornerRadius)).clickable { onCategory(category) }) {
-                        StatusPill(category, if (category == state.category) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
+                    ChoiceChip(label = category, selected = category == state.category, onClick = { onCategory(category) })
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(state.status, modifier = Modifier.weight(1f), fontSize = 11.5.sp, lineHeight = 16.sp, color = toneColor(state.tone))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(state.status, modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote2, color = toneColor(state.tone))
                 if (state.cancelVisible) {
                     TextButton(
                         "取消下载",
                         onClick = onCancel,
                         enabled = state.cancelEnabled,
-                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                        minHeight = 48.dp,
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onError),
                     )
                 }
             }
-            if (state.progress != null) { Spacer(Modifier.height(6.dp)); ProgressLine(state.progress) }
+            if (state.progress != null) { Spacer(Modifier.height(6.dp)); ProgressLine(state.progress, Modifier.padding(horizontal = 12.dp)) }
             if (state.countText.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(state.countText, fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.height(4.dp))
+                Text(state.countText, modifier = Modifier.padding(horizontal = 12.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp)) {
                 if (state.loading) {
                     item { EmptyWorkshop("暂无公开目录", "请等待加载或点击右上角「刷新」重试。") }
                 } else if (state.entries.isEmpty()) {
@@ -100,20 +101,19 @@ internal fun PetWorkshopMiuixScreen(
                         EntryCard(entry, busy, onLoadPreview) { onInstall(entry.key) }
                     }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
+                item { Spacer(Modifier.height(8.dp)) }
             }
             Text(
                 "仅显示公开目录；若网络或服务不可用会保留上次成功目录并展示原因。",
-                modifier = Modifier.padding(vertical = 5.dp), fontSize = 10.5.sp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MiuixTheme.textStyles.footnote2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
-    }
-    state.confirm?.let { confirm ->
+        val confirm = state.confirm
         MiuixConfirmDialog(
-            show = true, title = confirm.title, message = confirm.message,
-            confirmText = confirm.confirmText, dismissText = confirm.dismissText,
-            danger = confirm.kind == com.dsh.launcher.pet.workshop.WorkshopConfirmKind.REPLACE,
+            show = confirm != null, title = confirm?.title.orEmpty(), message = confirm?.message,
+            confirmText = confirm?.confirmText.orEmpty(), dismissText = confirm?.dismissText,
+            danger = confirm?.kind == com.dsh.launcher.pet.workshop.WorkshopConfirmKind.REPLACE,
             onDismiss = onDismissConfirm, onConfirm = onAcceptConfirm,
         )
     }
@@ -129,7 +129,7 @@ private fun EntryCard(
     if (entry.previewBitmap == null && !entry.previewLoaded) {
         LaunchedEffect(entry.key) { onLoadPreview(entry.key) }
     }
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(14.dp)) {
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Box(
                 Modifier.size(72.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(top.yukonga.miuix.kmp.basic.ButtonDefaults.CornerRadius))
@@ -143,14 +143,14 @@ private fun EntryCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Text("预览", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text("预览", style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
-                Text(entry.title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (entry.meta.isNotBlank()) Text(entry.meta, modifier = Modifier.padding(top = 2.dp), fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                Text(entry.details, modifier = Modifier.padding(top = 3.dp, bottom = 7.dp), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text(entry.title, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (entry.meta.isNotBlank()) Text(entry.meta, modifier = Modifier.padding(top = 2.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text(entry.details, modifier = Modifier.padding(top = 3.dp, bottom = 7.dp), style = MiuixTheme.textStyles.footnote2, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 val label = when {
                     entry.installing -> "正在下载/安装…"
                     entry.selected -> "使用中 ✓"
@@ -165,9 +165,9 @@ private fun EntryCard(
 
 @Composable
 private fun EmptyWorkshop(title: String, detail: String) {
-    Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
-        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        Text(detail, modifier = Modifier.padding(top = 4.dp), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, textAlign = TextAlign.Start)
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Text(title, style = MiuixTheme.textStyles.subtitle, fontWeight = FontWeight.Bold)
+        Text(detail, modifier = Modifier.padding(top = 4.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, textAlign = TextAlign.Start)
     }
 }
 
@@ -175,6 +175,7 @@ private fun EmptyWorkshop(title: String, detail: String) {
 private fun toneColor(tone: WorkshopTone) = when (tone) {
     WorkshopTone.MUTED -> MiuixTheme.colorScheme.onSurfaceVariantSummary
     WorkshopTone.ACCENT -> MiuixTheme.colorScheme.primary
-    WorkshopTone.SUCCESS -> MiuixTheme.colorScheme.primary
-    WorkshopTone.WARNING, WorkshopTone.ERROR -> MiuixTheme.colorScheme.error
+    WorkshopTone.SUCCESS -> launcherSemanticColors().success
+    WorkshopTone.WARNING -> launcherSemanticColors().warning
+    WorkshopTone.ERROR -> MiuixTheme.colorScheme.error
 }
