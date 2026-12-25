@@ -24,6 +24,9 @@
  *   7) @deepseek-ai/node-addon-system/flock：Android 无官方预编译绑定。
  *      内嵌 NDK 编译的 arm64 Node-API addon 并替换 JS 包装器，保留真实内核 flock，
  *      修复 DSH 会话写入时报 flock is not supported on android-arm64。
+ *   8) @deepseek-ai/dsh-ptc-runtime-node：PTC worker 启动时只保留极少数启动变量，
+ *      会把 Android 内置 Node 所需的 LD_LIBRARY_PATH 等 Termux 运行时变量清掉，
+ *      导致 run_code 报 worker-exit（libz.so.1 not found）。这里仅为 Android 恢复白名单变量。
  *
  * 已移除（详见审计文档）：
  *   - apiproxy WEB_SETTINGS_NAMESPACES += vision（上游已无该常量，过时的
@@ -36,7 +39,7 @@
  * 环境变量：
  *   HOME / NODE_DIR / DSH_PREFIX / DSH_PROFILE
  */
-import { writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync, unlinkSync, chmodSync } from 'node:fs';
+import { writeFileSync, existsSync, readdirSync, readFileSync, mkdirSync, unlinkSync, chmodSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -462,4 +465,98 @@ try {
   }
 } catch (e) { log('WARN flock android native addon: ' + e.message); }
 
-log('=== android fixup done ===');
+/* 8) Android PTC worker 环境：@deepseek-ai/dsh-ptc-runtime-node 的 worker.start() 以
+ * process.execPath 启动子 Node，但把父环境大多写成 undefined 墓碑，只留下 PATH/TEMP 等
+ * 少数启动变量；dsh-subprocess-local 的 childEnv 合并后会删掉 LD_LIBRARY_PATH。Android 的
+ * 内置 Node 是 Termux 二进制，libz.so.1 等只在 files/node/lib，缺少该路径时 run_code 立即
+ * worker-exit（CANNOT LINK EXECUTABLE ... library "libz.so.1" not found）。
+ * 不绑定具体版本：按包名 + worker env 语义锚点识别，兼容上游小版本/大版本升级时保留的同一过滤结构；
+ * 并扫描 .pnpm 所有同名包目录，避免多版本共存时漏修 dsh 实际加载的那一份。
+ * 恢复的白名单只包含启动器本来就导出的 Termux 运行时变量，不转发 NODE_OPTIONS、DSH_*、
+ * API Key/Token/Secret 或任意 env；子进程侧的 clearProgramEnvironment 仍照常清理 JS 可见的 process.env。 */
+const PTC_ENV_MARKER = '// dsh-launcher android ptc worker env v1';
+const PTC_ANDROID_ENV_KEYS = ['LD_LIBRARY_PATH', 'LD_PRELOAD', 'HOME', 'TMPDIR', 'PREFIX', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPENSSL_CONF', 'TERM', 'LANG', 'LC_ALL'];
+const PTC_WORKER_ENV_RE = /^\s*const\s+(env|workerEnv)\s*=\s*Object\.fromEntries\(Object\.keys\(process\.env\)\.filter\(\(key\)\s*=>\s*![A-Z_]+\.has\(key\.toUpperCase\(\)\)\s*&&\s*key\.toUpperCase\(\)\s*!==\s*"ELECTRON_RUN_AS_NODE"\)\.map\(\(key\)\s*=>\s*\[key,\s*void 0\]\)\);\s*$/;
+function findPtcPackageDirs() {
+  const seen = new Set();
+  const dirs = [];
+  const add = (d) => { if (d && existsSync(d) && !seen.has(d)) { seen.add(d); dirs.push(d); } };
+  if (existsSync(PNPM_DIR)) {
+    const prefix = '@deepseek-ai+dsh-ptc-runtime-node@';
+    for (const d of getPnpmEntries()) {
+      if (d.startsWith(prefix)) add(join(PNPM_DIR, d, 'node_modules', '@deepseek-ai/dsh-ptc-runtime-node'));
+    }
+  }
+  add(join(NODE_MODULES, '@deepseek-ai/dsh-ptc-runtime-node'));
+  // 校验 package.json 确实是该包（防止目录名巧合），并解析出版本供日志诊断
+  const result = [];
+  for (const dir of dirs) {
+    try {
+      const meta = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      if (meta && meta.name === '@deepseek-ai/dsh-ptc-runtime-node') result.push({ dir, version: String(meta.version || 'unknown') });
+    } catch {}
+  }
+  return result;
+}
+function patchPtcBundleFile(file, version, keys) {
+  if (!existsSync(file)) return { recognized: false, changed: false, failed: false };
+  const src = readFileSync(file, 'utf8');
+  if (src.includes(PTC_ENV_MARKER)) return { recognized: true, changed: false, failed: false, already: true };
+  const lines = src.split(/\r?\n/);
+  const matched = [];
+  lines.forEach((line, i) => { const m = PTC_WORKER_ENV_RE.exec(line); if (m) matched.push({ i, indent: line.match(/^\s*/)[0], varName: m[1] }); });
+  if (matched.length !== 1) {
+    log('WARN ptc-runtime android env: expected 1 worker env anchor in ' + file + ' (' + version + '), found ' + matched.length + '; not patched');
+    return { recognized: false, changed: false, failed: true };
+  }
+  const { i, indent, varName } = matched[0];
+  const block = [
+    lines[i],
+    indent + PTC_ENV_MARKER,
+    indent + 'if (process.platform === "android") {',
+    indent + '\tfor (const key of ' + JSON.stringify(keys) + ') {',
+    indent + '\t\tif (typeof process.env[key] === "string" && process.env[key].length > 0) ' + varName + '[key] = process.env[key];',
+    indent + '\t}',
+    indent + '}',
+  ].join('\n');
+  lines[i] = block;
+  const next = lines.join('\n');
+  const tmp = file + '.dsh-android-tmp';
+  try {
+    writeFileSync(tmp, next, 'utf8');
+    renameSync(tmp, file);
+    return { recognized: true, changed: true, failed: false };
+  } catch (e) {
+    try { unlinkSync(tmp); } catch {}
+    log('WARN ptc-runtime android env: write failed: ' + e.message);
+    return { recognized: true, changed: false, failed: true };
+  }
+}
+let ptcEnvPatchFailed = false;
+try {
+  if (process.platform !== 'android') log('ptc-runtime android env: non-android platform, skip');
+  else {
+    const pkgs = findPtcPackageDirs();
+    if (pkgs.length === 0) log('ptc-runtime android env: package not found, skip');
+    else {
+      let recognizedCount = 0;
+      for (const item of pkgs) {
+        const file = join(item.dir, 'lib', 'index.js');
+        const r = patchPtcBundleFile(file, item.version, PTC_ANDROID_ENV_KEYS);
+        if (r.recognized) recognizedCount++;
+        if (r.failed) ptcEnvPatchFailed = true;
+        else if (r.already) log('ptc-runtime android worker env already patched: ' + file + ' (' + item.version + ')');
+        else if (r.changed) log('ptc runtime android worker env patched: ' + file + ' (' + item.version + ')');
+      }
+      if (recognizedCount === 0 && pkgs.length > 0) {
+        ptcEnvPatchFailed = true;
+        log('WARN ptc-runtime android env: package found (' + pkgs.map(p => p.version).join(', ') + ') but no recognizable worker env anchor; not patched');
+      }
+    }
+  }
+} catch (e) { ptcEnvPatchFailed = true; log('WARN ptc-runtime android env: ' + e.message); }
+
+if (ptcEnvPatchFailed) {
+  process.exitCode = 1;
+  log('WARN android fixup completed with failed required patches');
+} else log('=== android fixup done ===');

@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.27.0**（versionCode 322）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.27.1**（versionCode 323）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -69,7 +69,7 @@ files/.dsh/profiles/web ──cordis 装配──▶ dsh web @ 127.0.0.1:3080 �
 | 脚本 | 职责 | 是否改写 dsh 本体 |
 |---|---|---|
 | `install-dsh.mjs` | 官方 npm 安装/更新 + `dsh plugin` 装配 | 否（官方通道） |
-| `stub-dsh.mjs` | 加载期/引导期修复（native 模块顶替、CJS 盲区、HTML shim） | 是，仅剩 8 处必需项（带审计） |
+| `stub-dsh.mjs` | 加载期/引导期修复（native 模块顶替、CJS 盲区、HTML shim、PTC worker Android 环境白名单） | 是，当前 8 处必需项（带版本/锚点校验与审计） |
 | `fs-register/loader/promises-compat` | Node `--import` 会话级兼容层（SELinux 禁硬链接） | 否 |
 | `tpkg.sh` | `apt install` 失败时的 deb 手动兜底 | 否（Termux 层） |
 | `web-launcher.sh.tpl` | web 进程启动环境 | 否 |
@@ -182,6 +182,18 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **网络诊断（前一轮非最终 APK）**：最初直连 GitHub 单个 Release 资产时手机连接/读取超时，旧 v0.1.7042 被保留且 `.magpie.download`/`.magpie.previous` 均不存在（失败安全实测）。手机对 GitHub API 与 usemagpie.ai 的 HTTPS 可达，对 github.com 的资产探测超时；随后最终实现改用上游官方 feed 与站点资产并完成 A/B。GitHub 回退路径仅有单测/主机元数据依据，本轮真机未实际走回退成功，不声称其在该手机网络可用。
 - **边界**：已验证最终APK在线安装、在线更新、显式检查更新不重复写、失败保留旧版、新版配置页真实加载与仅回环监听。未验证/未做：Magpie 登录、供应商API Key输入、模型配置保存、实际网关转发；Android 13+保活与完整软键盘流程；v0.1.7063运行时key落盘与退出清理重测。安全整改的 Support 登录与平台/fork回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
 
+
+## v4.27.1 PTC `run_code` worker 的 Android 动态库加载修复（versionCode 323）
+
+- **现象与根因**：Android 上会话调用 `run_code` 时，PTC worker 一启动就退出并报 `CANNOT LINK EXECUTABLE ".../files/node/bin/node": library "libz.so.1" not found`（`worker-exit`）。`files/node/lib/libz.so.1` 实际存在；原因是上游 `@deepseek-ai/dsh-ptc-runtime-node@0.3.0-rc.4` 在 `worker.start()` 里把 worker 环境构造成 allowlist，只保留 `PATH`/`TEMP` 等少数启动变量，子进程因此丢掉了启动器本来就导出的 `LD_LIBRARY_PATH`，而内置 Termux Node 的 `libz.so.1` 等私有库位于 `files/node/lib`。设备只读实测：裸跑 `files/node/bin/node --version` 报同一 `libz.so.1` 错误；只补 `LD_LIBRARY_PATH=<files>/node/lib:<files>/termux/usr/lib` 即正常输出 `v24.24.0`，仅补 `LD_PRELOAD` 仍失败。
+- **修复位置与跨版本策略**：`app/src/main/assets/stub-dsh.mjs` 第 8 项兼容修复。**不绑定具体 DSH/PTC 版本号**：只在 `process.platform === "android"` 下工作，按包名 `@deepseek-ai/dsh-ptc-runtime-node` 扫描 `.pnpm` 下全部同名包目录（校验各自 `package.json` name，避免多版本共存时漏修），再用语义锚点正则（识别 `const env|workerEnv = Object.fromEntries(Object.keys(process.env).filter(... STARTUP_ENVIRONMENT_NAMES ... ELECTRON_RUN_AS_NODE ... [key, void 0]))` 这一形态，允许变量名 `env`/`workerEnv` 和过滤集合常量名变化）匹配 `lib/index.js`；命中恰好 1 行时才插入恢复块（marker 不变：`// dsh-launcher android ptc worker env v1`）。恢复块再次确认 `process.platform === "android"`，仅把父进程已导出的固定白名单写入 worker env：`LD_LIBRARY_PATH`、`LD_PRELOAD`、`HOME`、`TMPDIR`、`PREFIX`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`OPENSSL_CONF`、`TERM`、`LANG`、`LC_ALL`。
+- **安全与兼容边界**：不透传 `NODE_OPTIONS`、`DSH_*`、`DEEPSEEK_API_KEY` 或任何 `*KEY/*TOKEN/*SECRET`、也不做 `...process.env` 全量合并；worker 子进程原有清理逻辑继续生效。写入采用同目录临时文件 + `renameSync`，有 marker 时跳过（幂等）。锚点缺失、命中多处或写入失败时不修改目标文件、打印 `WARN` 并将本次 `stub` 退出码设为 `1`；`runAndroidStubOnce` 原有逻辑在退出非零时不写 `.stub-applied`，下次启动会重试（不阻断 `dsh web` 启动）。无需改 `adapterRevision`（marker 含 stub 哈希），且已打好 marker 的包会直接跳过（幂等）。这样上游后续发布新版本、小版本或变量名/过滤集合常量名变化的版本时都能自动生效；**若上游彻底重构掉这一 `Object.fromEntries(Object.keys(process.env).filter(...))` 表达式**，补丁会安全跳过并报警告而不破坏文件，届时需按新产物结构更新正则锚点。
+- **本版验证（2026-12-25，v4.27.1/323 打包前门禁；真机验收在 4.27.0/322 上先行完成，marker 行为等价）**：
+  - JDK21 `./gradlew :app:testDebugUnitTest :app:assembleDebug` → **BUILD SUCCESSFUL**，全量 **36 个测试类 / 243 tests / 0 failures / 0 errors / 0 skipped**（含跨版本契约更新后新增 `StubPtcWorkerEnvTest` 4 项）；跨版本版 本地 Debug APK **92,448,435 bytes**，SHA-256 `055e3b121c3b90608f92887b644424b2b26b5c2f2a1d6a2b0f8a4dcd8e0fd3a9`（在 v4.27.1/323 树上重跑所得；正式 CI 签名 APK 见下文发布记录）。宿主机 `node --check` 对 `stub-dsh.mjs` 和改写后的 `lib/index.js` 均通过；宿主侧 fixture 连续运行两次 stub：第一次 `ptc runtime android worker env patched`，第二次 `already patched`，marker 计数保持 1。
+  - 真机 803SH（Android 11 arm64）`adb install -r` 覆盖安装后，由启动器 `dsh_start` 启动流程触发 `stub-dsh.mjs` 重打补丁（marker `apk:322|dsh:0.3.0-rc.4|adapter:12|stub:-811861216` 已写入，设备 `lib/index.js` 只含 1 处 marker）。用临时设备侧 harness（`Context` + 真实 `LocalSubprocessRuntime` + 补丁后的 `NodePtcRuntime`）执行 `console.log(2 + 2)`，返回 `{"output":[{"type":"text","text":"4\n"}],"sandbox":{"mode":"danger-full-access","denied":false}}`，不再出现 `libz.so.1` / `worker-exit`；harness 用完已从 `files/tmp` 删除。
+  - **未覆盖说明**：本轮未走带模型 API 凭据的完整 LLM 对话里调用 `run_code` 的端到端链路。另观测到在已打开过多个插件/组件的 profile 上冷启动 `dsh web` 首次启动耗时超过启动器 90s 的就绪等待窗口（日志最终显示 `未在 90 秒内就绪`，但稍后进程 15233 仍在 `127.0.0.1:3080` 正常监听并返回 `401 Unauthorized`），该冷启动耗时现象与本次 PTC 环境补丁无直接关联，暂未在本次改动里调大超时。
+
+- **跨版本兼容性补验（去版本闸后）**：宿主机用真实 0.3.0-rc.4 `lib/index.js` 与模拟新版本 `0.9.0-rc.5`（改 `const workerEnv` 变量名）放入同一 `.pnpm` 同时跑两次 stub：两者同时被识别补丁、第二次输出 `already patched`、marker 各为 1，`node --check` 均通过；把模拟新版锚点结构改为 `mergeWorkerEnv(...)` 后重跑，确认目标文件字节哈希未变、`broken_rc=1` 且日志 `found 0; not patched`；旧版本那份已有 marker 的文件继续幂等跳过。真机 803SH 覆盖安装新 Debug 后通过启动器 `ConsoleActivity --ez dsh_start true` 流程自动复制新 `files/stub-dsh.mjs` 并由启动器重跑（`files/stub-dsh.mjs` 含 `findPtcPackageDirs`），`flow.log` 输出两条带版本后缀的 `already patched: <path> (0.3.0-rc.4)`（分别匹配 `.pnpm` 真实目录条目与扁平符号链接目录，指向同一物理文件）以及 `=== android fixup done ===`，本次 stub 正常完成；设备 `lib/index.js` marker 计数仍为 1，`node --check` 退出码 0。
 
 ## v4.27.0 Miuix 0.9.5-rc06、桌宠轮廓与 Weave 保护插件（versionCode 322）
 
