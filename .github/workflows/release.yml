@@ -59,17 +59,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="## DshLauncher ${GITHUB_REF_NAME}
-
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
+          cat <<'EOF' >> "$NOTES_FILE"
           - 修复 `run_code`（PTC worker）启动报 `CANNOT LINK EXECUTABLE ... node: library "libz.so.1" not found` / `worker-exit`：为 worker 白名单恢复 Android Termux 运行时变量（含 LD_LIBRARY_PATH），仅透传非空运行时变量，不透传凭据或 NODE_OPTIONS
           - PTC 补丁跨版本适配：不绑定固定 DSH/PTC 版本号，按包名扫描多版本共存并匹配语义锚点；命中唯一才改、幂等可重复执行、异常时安全跳过并报警，随启动自动重打
           - 包含 v4.27.0 全部内容：Miuix 0.9.5-rc06 全界面与工具链升级、Codex/DSH-Go 桌宠统一可见尺寸与轮廓边界、Weave 压缩偏好自动保护、DSH WebView 空白修复
           - 回归：36 个测试类、243 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；真机实测 PTC worker 正常执行 run_code
 
-          **签名与安装**：自 v4.25.0 起使用新发布签名证书；v4.24.0 及更早的旧证书签名 APK 已废弃，不应作为可信升级来源。若仍在使用旧证书版本，请先卸载再安装本 Release；v4.25.0 及之后版本可直接覆盖升级。"
+          **签名与安装**：自 v4.25.0 起使用新发布签名证书；v4.24.0 及更早的旧证书签名 APK 已废弃，不应作为可信升级来源。若仍在使用旧证书版本，请先卸载再安装本 Release；v4.25.0 及之后版本可直接覆盖升级。
+          EOF
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "DshLauncher $GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
             gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$APK" --title "DshLauncher $GITHUB_REF_NAME" --notes "$NOTES"
+            gh release create "$GITHUB_REF_NAME" "$APK" --title "DshLauncher $GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
           fi
