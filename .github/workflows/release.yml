@@ -62,10 +62,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 修复 `run_code`（PTC worker）启动报 `CANNOT LINK EXECUTABLE ... node: library "libz.so.1" not found` / `worker-exit`：为 worker 白名单恢复 Android Termux 运行时变量（含 LD_LIBRARY_PATH），仅透传非空运行时变量，不透传凭据或 NODE_OPTIONS
-          - PTC 补丁跨版本适配：不绑定固定 DSH/PTC 版本号，按包名扫描多版本共存并匹配语义锚点；命中唯一才改、幂等可重复执行、异常时安全跳过并报警，随启动自动重打
-          - 包含 v4.27.0 全部内容：Miuix 0.9.5-rc06 全界面与工具链升级、Codex/DSH-Go 桌宠统一可见尺寸与轮廓边界、Weave 压缩偏好自动保护、DSH WebView 空白修复
-          - 回归：36 个测试类、243 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；真机实测 PTC worker 正常执行 run_code
+          - 桌宠三档再次缩小：小 40dp / 中 56dp / 大 76dp（原 56/76/100dp），Codex 与 DSH-Go 共用同一可见身体轮廓与锚点
+          - PTC 长任务可及时看到状态：状态桥升级 v0.2.0，监听工具/PTC 子调用/审批/压缩/模型重试并输出结构化进度；悬浮窗状态条与桌宠气泡显示「PTC 调用 XX · 第 N 次」、超过 20 秒追加已用时长，系统无声通知同步刷新
+          - 审批立即语音提醒；新进入 PTC 程序与运行超 30 秒有限频语音提示当前进度，正文朗读不被工具进度刷屏（受 pet_tts 开关控制）
+          - 包含 v4.27.1 / v4.27.0 全部修复与功能：Android PTC worker 环境跨版本适配、Miuix 0.9.5-rc06 全界面、Weave 压缩偏好自动保护等
+          - 回归：37 个测试类、249 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；本轮未上真机实测（设备当时不可达），已做宿主 Node 状态机与 HTTP 验证
 
           **签名与安装**：自 v4.25.0 起使用新发布签名证书；v4.24.0 及更早的旧证书签名 APK 已废弃，不应作为可信升级来源。若仍在使用旧证书版本，请先卸载再安装本 Release；v4.25.0 及之后版本可直接覆盖升级。
           EOF

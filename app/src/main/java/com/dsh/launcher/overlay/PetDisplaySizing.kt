@@ -39,9 +39,9 @@ object PetDisplaySizing {
     const val MIN_VISIBLE_DP = 28
 
     /** 三档「可见身体高度」（dp，参考机型上）。Codex 与 DSH-Go 共用同一基准。 */
-    const val SMALL_VISIBLE_DP = 56
-    const val MEDIUM_VISIBLE_DP = 76
-    const val LARGE_VISIBLE_DP = 100
+    const val SMALL_VISIBLE_DP = 40
+    const val MEDIUM_VISIBLE_DP = 56
+    const val LARGE_VISIBLE_DP = 76
 
     /** 相对参考机型的等比缩放系数：宽、高两个方向取更紧的一侧。 */
     fun scale(screen: ScreenMetrics): Float {

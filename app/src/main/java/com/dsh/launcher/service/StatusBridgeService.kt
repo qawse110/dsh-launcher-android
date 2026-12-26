@@ -125,11 +125,12 @@ class StatusBridgeService : Service() {
                     val text = json.optString("lastText", "")
                     val event = if (json.has("lastEvent")) json.optString("lastEvent", null) else null
                     val updatedAt = json.optLong("updatedAt", 0L)
+                    val progress = BridgeProgress.fromJson(json)
                     val prev = lastStatus
                     lastStatus = status
                     mainHandler.post {
-                        updateOverlay(status, text, event)
-                        updateForeground(status, text)
+                        updateOverlay(status, text, event, progress)
+                        updateForeground(status, text, progress)
                         writeHeartbeat(status, text)
                     }
                     if (prev == "running" && status == "finished") {
@@ -214,12 +215,12 @@ class StatusBridgeService : Service() {
 
     // ---------------- 悬浮窗 ----------------
 
-    private fun updateOverlay(status: String, text: String, event: String?) {
+    private fun updateOverlay(status: String, text: String, event: String?, progress: BridgeProgress? = null) {
         if (!overlayEnabled() || !Settings.canDrawOverlays(this)) {
             overlayManager?.remove()
             return
         }
-        overlayManager?.update(status, text, event)
+        overlayManager?.update(status, text, event, progress)
     }
 
     // ---------------- 通知 ----------------
@@ -245,20 +246,27 @@ class StatusBridgeService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("dsh 状态桥接")
-            .setContentText(content)
+            .setContentText(lastProgressSummary ?: content)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
     }
 
     private var lastNotifiedKey: String? = null
+    private var lastProgressSummary: String? = null
 
-    private fun updateForeground(status: String, text: String) {
-        // 内容没变就不 notify()：旧实现每秒刷一次前台通知，白白消耗系统调度与电量
-        val key = status + "|" + text.take(40)
+    private fun updateForeground(status: String, text: String, progress: BridgeProgress? = null) {
+        // 内容或阶段进度（PTC 子调用次数/审批状态）变了才刷新；前台通知为 IMPORTANCE_LOW 无声通知
+        val elapsedMs = if (progress != null && progress.phaseStartedAt > 0L) (System.currentTimeMillis() - progress.phaseStartedAt).coerceAtLeast(0L) else 0L
+        val key = status + "|" + text.take(40) + "|" + (progress?.let {
+            // 超 20s 后每 15s 一个粗粒度时间桶刷新一次无声通知，既不卡死不刷屏
+            val bucket = if (it.phase == "ptc" && elapsedMs >= 20_000L) (elapsedMs / 15_000L).toString() else ""
+            it.phase + ":" + it.activityText + ":" + it.ptcSubCalls + ":" + bucket
+        } ?: "")
         if (key == lastNotifiedKey) return
         lastNotifiedKey = key
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        lastProgressSummary = progressLabel(progress, status, elapsedMs) ?: statusLabel(status, if (status == "running") "turn/start" else null)
         nm.notify(NOTIFICATION_ID, buildForegroundNotification(statusLabel(status)))
     }
 

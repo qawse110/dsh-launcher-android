@@ -129,7 +129,7 @@ class KeepAliveAccessibilityService : AccessibilityService() {
                     data.updatedAt > lastFinishedAt
                 if (finished) lastFinishedAt = data.updatedAt
                 mainHandler.post {
-                    overlayManager?.update(data.status, data.text, data.event)
+                    overlayManager?.update(data.status, data.text, data.event, data.progress)
                     if (finished) StatusBridgeAlerts.onAiFinished(this, data.text)
                 }
                 try {
@@ -188,7 +188,8 @@ class KeepAliveAccessibilityService : AccessibilityService() {
                     status = obj.optString("status", "idle"),
                     text = obj.optString("lastText", ""),
                     event = if (obj.has("lastEvent")) obj.optString("lastEvent", null) else null,
-                    updatedAt = obj.optLong("updatedAt", 0L)
+                    updatedAt = obj.optLong("updatedAt", 0L),
+                    progress = BridgeProgress.fromJson(obj)
                 )
             } finally {
                 conn.disconnect()
@@ -202,7 +203,8 @@ class KeepAliveAccessibilityService : AccessibilityService() {
         val status: String,
         val text: String,
         val event: String?,
-        val updatedAt: Long
+        val updatedAt: Long,
+        val progress: BridgeProgress? = null,
     )
 
     companion object {

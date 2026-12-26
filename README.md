@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.27.1**（versionCode 323）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.28.0**（versionCode 324）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -131,7 +131,7 @@ adb shell am start -n com.dsh.launcher/.MainActivity   # 或直接点应用图�
 - **拖动**：轻放 = 记停靠位（家）；用力抛出 = 抛物坠落、撞墙反弹、自动走回停靠位；未设家默认贴地；拖动到底部垃圾桶停留 ≥0.35 秒关闭悬浮窗。
 - **闲时冒泡**：dsh 空闲时每 2.5~5 分钟随机台词（可关）。
 - **外观**：大小（小/中/大）、气泡开关、名称开关；气泡独立悬浮窗、宽度有上限、朝停靠边自动翻转。
-- **多分辨率与轮廓适配**：Codex 与 DSH-Go 共用同一套“可见身体高度”三档：小 56dp / 中 76dp / 大 100dp（参考机 360×760dp），再按物理屏幕（`getRealMetrics`，不是扣除系统栏的可用区）短边与高度相对参考机等比缩放（0.5×~1.7×），以屏高 24% 封顶、28dp 保底。尺寸按**当前动画帧的不透明像素轮廓**求解，不按整格/整张 canvas：透明留白不参与高度、窗口、命中或拖动；Codex 按行、DSH-Go 按动画取帧并集收紧窗口，切换挥手/跳跃/道具时窗口随之变化但角色缩放不变。Android 悬浮窗本身只能是矩形，透明像素无法真正点穿给桌面，但矩形外的空白不会拦截点击、也不会触发拖动。屏幕宽高/密度参与窗口重建键与图集解码缓存键，切换分辨率、密度、横竖屏或分屏后自动按新像素重建，旧坐标夹紧回屏内；设置页预览与真实悬浮窗共用同一套尺寸/轮廓规则。
+- **多分辨率与轮廓适配**：Codex 与 DSH-Go 共用同一套“可见身体高度”三档：小 40dp / 中 56dp / 大 76dp（参考机 360×760dp；v4.28.0 由 56/76/100 调小），再按物理屏幕（`getRealMetrics`，不是扣除系统栏的可用区）短边与高度相对参考机等比缩放（0.5×~1.7×），以屏高 24% 封顶、28dp 保底。尺寸按**当前动画帧的不透明像素轮廓**求解，不按整格/整张 canvas：透明留白不参与高度、窗口、命中或拖动；Codex 按行、DSH-Go 按动画取帧并集收紧窗口，切换挥手/跳跃/道具时窗口随之变化但角色缩放不变。Android 悬浮窗本身只能是矩形，透明像素无法真正点穿给桌面，但矩形外的空白不会拦截点击、也不会触发拖动。屏幕宽高/密度参与窗口重建键与图集解码缓存键，切换分辨率、密度、横竖屏或分屏后自动按新像素重建，旧坐标夹紧回屏内；设置页预览与真实悬浮窗共用同一套尺寸/轮廓规则。
 - **发声**：双引擎（系统 TTS / Edge 在线）；状态台词 + 气泡变化全文朗读（≥5 秒节流）。
 - **动作映射**：空闲 → `idle`；思考/输出 → `review`/`waiting`；调工具 → `running`；完成 → `jumping` 庆祝；出错 → `failed`。动画行切换带 ≈2 秒稳定窗口防抖动；待机每 20~45 秒随机挥手。
 - **导入社区桌宠包**：设置页「导入桌宠包」选择含 `pet.json` + `spritesheet.webp/.png`（8x9 精灵表）的文件夹，或复制到 `/sdcard/Download/DshLauncher/codex-pets/` 后刷新列表。来源：<https://codexpet.top>、<https://petdex.dev> 等。
@@ -182,6 +182,22 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **网络诊断（前一轮非最终 APK）**：最初直连 GitHub 单个 Release 资产时手机连接/读取超时，旧 v0.1.7042 被保留且 `.magpie.download`/`.magpie.previous` 均不存在（失败安全实测）。手机对 GitHub API 与 usemagpie.ai 的 HTTPS 可达，对 github.com 的资产探测超时；随后最终实现改用上游官方 feed 与站点资产并完成 A/B。GitHub 回退路径仅有单测/主机元数据依据，本轮真机未实际走回退成功，不声称其在该手机网络可用。
 - **边界**：已验证最终APK在线安装、在线更新、显式检查更新不重复写、失败保留旧版、新版配置页真实加载与仅回环监听。未验证/未做：Magpie 登录、供应商API Key输入、模型配置保存、实际网关转发；Android 13+保活与完整软键盘流程；v0.1.7063运行时key落盘与退出清理重测。安全整改的 Support 登录与平台/fork回收仍待完成，详见 [SECURITY.md](SECURITY.md)。
 
+
+## v4.28.0 PTC 长任务进度反馈与桌宠三档缩小（versionCode 324）
+
+- **桌宠尺寸进一步调小**：参考机（360dp 宽 / 760dp 高）三档可见身体高度从 v4.27.0 的 56/76/100dp 调整为 **小 40dp / 中 56dp / 大 76dp**（中号缩小约 26%、小号缩小约 29%），Codex 与 DSH-Go 继续共用同一套 `PetDisplaySizing`、不透明轮廓裁剪与底部中心锚点；其余屏幕仍按短边/高度等比缩放、屏高 24% 封顶、28dp 保底。
+- **为什么 PTC 模式下长时间“没消息”**：PTC 把多次工具调用封装进一次 `run_code` 程序内执行，程序跑完前模型不产出新的 `assistant/message` 正文，而旧 `dsh-status-bridge` 只处理 `turn/start`、`user/message`、`assistant/chunk`、`assistant/message`、`turn/end`，导致工具调用、PTC 子调用、审批、压缩、重试在界面上全部退化成默认“dsh 运行中”。
+- **状态桥插件升级（v0.1.1 → v0.2.0）**：新增纯状态机 `lib/state-machine.mjs`（`lib/index.js` 仅保留 HTTP 与事件接线），在 `/status` 中新增结构化字段 `phase`（`model`/`ptc`/`tool`/`approval`/`compact`/`retry`）、`activityText`、`activityDetail`、`toolName`、`subToolName`、`ptcSubCalls`、`ptcErrors`、`phaseStartedAt`、`progressUpdatedAt`、`actionId`、`actionKind`：
+  - `run_code`/`cua_run_code` 的 `tool/call` 立即进入 `ptc`；随后 `tool/ptc-dispatch-start` 每次递增子调用次数并显示「PTC 调用 XX · 第 N 次」，同时刷新 `progressUpdatedAt`（长时间无子调用时由 Android 端按本机时钟与 `phaseStartedAt` 之差展示「已用 X 分 Y 秒」）；`tool/result` 回到整理结果阶段。
+  - `approval/asked` 切为 `approval` 并显示「等待审批：工具名」（`approval/decided` 恢复）；`compaction/start`、`llm/retry` 同步展示对应阶段；`step/start` 跟踪步数。
+  - **严格隔离正文与进度**：`lastText` 仍只存 AI 正文，进度只放 `activityText`，因此 Android `PetSpeaker.speakContent` 绝不会朗读工具参数或把进度误判为新正文导致重读。`activityDetail` 只提取非敏感摘要键（`command`/`file_path`/`query` 等）并截断到 26 字，敏感键（password/token/secret/api_key 等）一律忽略。
+  - **会话隔离**：跟踪 `state.sessionId`，非当前活跃会话的后台工具事件不会覆盖主会话展示；热重载时通过 `globalThis` 单例保持状态与流式缓冲连续。
+- **Android 双轮询通道、展示与通知一致**：`StatusBridgeService` 与 `KeepAliveAccessibilityService` 两条独立轮询 `/status` 的通道都解析新的 `BridgeProgress` 并传给 `BridgeOverlayManager.update(..., progress)`。状态条和桌宠气泡优先显示 `progressLabel`（PTC 超过 20s 追加已用时长；工具阶段拼接安全摘要），不再退回默认“dsh 运行中”；前台服务通知去重 key 纳入 `phase/activityText/ptcSubCalls`，PTC 推进时系统通知内容同步刷新，并在超过 20s 后按每 15s 时间桶显示已用时长（通知本身 `IMPORTANCE_LOW` 无声，不会响铃轰炸；普通工具或 PTC 不再叠加“正在调用工具”语音以免吞掉 PTC 提示）。
+- **关键阶段语音**（受现有 `pet_tts` 开关控制，`PetSpeaker.speakProgress` 按 `ProgressSpeechPolicy` 限频）：进入 `approval` 立即优先提醒一次「需要主人审批一下」；每次新进入 PTC 阶段（冷却 20s）提示「开始运行代码程序」；PTC/工具持续运行超过 30s 时提示一次当前已用时长，且两次长任务提醒间隔至少 60s。普通子调用次数变化不播音，AI 正文朗读队列忙时普通提示让路、不打断正文。
+- **本版验证（v4.28.0/324 打包前门禁；真机验收受设备不可达限制，见末条）**：
+  - 宿主 Node 状态机断言全过：覆盖 `turn/start → run_code → 多次 ptc-dispatch-start/ptc-dispatch → approval/asked/decided → compaction/start/end → tool/result → text-delta → turn/end` 及后台 `s2` 事件隔离、`lastText` 不被污染、`actionId` 只在阶段切换递增、敏感参数不外泄；另起 HTTP 服务验证 `/status` 序列化包含新进度字段且不泄露内部 `_topCallIds`。插件 `index.js` 与 `state-machine.mjs` `node --check` 通过。
+  - JDK21 `./gradlew :app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL**：**37 个测试类 / 249 tests / 0 failures / 0 errors / 0 skipped**（新增 `BridgeProgressTest` 6 项含忙碌不吞提示重试，更新 `PetDisplaySizingTest` 为 40/56/76dp 基准并修正 20s/30s 长任务阈值时钟边界）。本地 Debug APK **92,451,505 bytes**，SHA-256 `f1d31d186a3c6ed39e4b1b3d88114d98eb61ad0a8847ad46c909a892af4356d2`（在 v4.28.0/324 树上重跑所得；正式 CI 签名 APK 见下文发布记录）。
+  - **未做真机实测**：本轮执行时测试机 USB 未连接，网络 adb `192.168.31.46:5555` 多次连接超时（10060），故真机三档尺寸量取与真实 PTC 会话下悬浮窗/通知/语音联动尚未上机验证；带模型 API Key 的完整真实 PTC 对话也未跑。
 
 ## v4.27.1 PTC `run_code` worker 的 Android 动态库加载修复（versionCode 323）
 

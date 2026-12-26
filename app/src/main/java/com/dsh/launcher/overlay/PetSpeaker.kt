@@ -76,7 +76,7 @@ internal class PetSpeaker(
                 lastSpokeAt = SystemClock.uptimeMillis()
                 speak("收到新任务，开始干活！", EdgeTts.Mode.FLUSH) // 遗留队列作废
             }
-            status == "running" && event == "tool/call" -> {
+            status == "running" && event == "tool/call" && !lastToolCallWasPtc -> {
                 // 最低优先级：有内容在播/排队就不读（key 已记录，本轮事件内不重试）
                 if (isSpeakingActive()) return
                 lastSpokeAt = SystemClock.uptimeMillis()
@@ -90,6 +90,27 @@ internal class PetSpeaker(
      * Edge 引擎除查自身队列外还要看系统 TTS：Edge 失败会回落系统引擎播放，
      * 此刻 busy 已释放但音频仍占着声道。
      */
+    private var speechPolicyState = ProgressSpeechPolicy.State()
+    private var lastToolCallWasPtc: Boolean = false
+
+    /** 供 BridgeOverlayManager 在调用 speakForStatus 前告知当前顶层调用是否为 PTC（避免重复提示“正在调用工具”）。 */
+    fun setCurrentPhaseIsPtc(isPtc: Boolean) { lastToolCallWasPtc = isPtc }
+
+    /**
+     * 关键进度语音：审批立即提醒；新 PTC 程序与超时运行有限频提醒。
+     * 普通正文朗读队列忙时跳过普通优先级提示，绝不打断 AI 正文。
+     */
+    fun speakProgress(status: String, progress: BridgeProgress?, elapsedMs: Long) {
+        if (!prefs.petTts() || ttsReleased) return
+        val now = SystemClock.uptimeMillis()
+        // busy 时普通优先级提示由 policy 直接返回 prev 不消费 phase/actionId，等下轮再提示。
+        val (next, cue) = ProgressSpeechPolicy.next(status, progress, elapsedMs, now, speechPolicyState, isSpeakingActive())
+        speechPolicyState = next
+        if (cue == null) return
+        val mode = if (cue.priority >= 2) EdgeTts.Mode.INTERRUPT else EdgeTts.Mode.APPEND
+        speak(cue.text, mode)
+    }
+
     private fun isSpeakingActive(): Boolean =
         tts?.isSpeaking == true || pendingQueue.isNotEmpty() || when (prefs.ttsEngine()) {
             "edge" -> EdgeTts.isActive()

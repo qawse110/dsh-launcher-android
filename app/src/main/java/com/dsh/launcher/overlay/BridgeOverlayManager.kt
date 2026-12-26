@@ -166,6 +166,8 @@ class BridgeOverlayManager(
     private var builtStyle: String? = null
     private var lastStatus: String? = null
     private var lastText: String? = null
+    private var lastProgress: BridgeProgress? = null
+    private var lastProgressReceivedWallMs: Long = 0L
     private var lastEvent: String? = null
 
     private var dragStartX = 0
@@ -278,10 +280,12 @@ class BridgeOverlayManager(
         const val DRAG_ALPHA = 0.86f
     }
 
-    fun update(status: String, text: String, event: String? = null) {
+    fun update(status: String, text: String, event: String? = null, progress: BridgeProgress? = null) {
         lastStatus = status
         lastText = text
         lastEvent = event
+        lastProgress = progress
+        lastProgressReceivedWallMs = if (progress != null) System.currentTimeMillis() else 0L
         applyPendingPositionReset()
         if (!overlayEnabled()) {
             remove()
@@ -308,9 +312,9 @@ class BridgeOverlayManager(
             currentStyle = style
         }
         if (style == "pet") {
-            showPet(status, text, event)
+            showPet(status, text, event, progress)
         } else {
-            show(status, text, event)
+            show(status, text, event, progress)
         }
     }
 
@@ -321,11 +325,11 @@ class BridgeOverlayManager(
 
     // ---------------- 状态条模式 ----------------
 
-    private fun show(status: String, text: String, event: String?) {
+    private fun show(status: String, text: String, event: String?, progress: BridgeProgress?) {
         if (bp.dismissed()) return
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
-                updateText(status, text, event)
+                updateText(status, text, event, progress)
                 return
             }
             resetViews()
@@ -371,10 +375,17 @@ class BridgeOverlayManager(
         }
         val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
         if (!added) { resetViews(); return }
-        updateText(status, text, event)
+        updateText(status, text, event, progress)
     }
 
-    private fun updateText(status: String, text: String, event: String?) {
+    private fun progressElapsedMs(progress: BridgeProgress?): Long {
+        if (progress == null || progress.phaseStartedAt <= 0L) return 0L
+        // 插件与 Android 同一台机器同一时钟：直接拿当前墙钟减 phaseStartedAt，
+        // 这样 PTC 静默执行（没有新子调用）时已用时间也持续增长。
+        return (System.currentTimeMillis() - progress.phaseStartedAt).coerceAtLeast(0L)
+    }
+
+    private fun updateText(status: String, text: String, event: String?, progress: BridgeProgress?) {
         val tv = overlayText ?: return
         overlayDot?.background = OverlayStyle.circleDrawable(OverlayStyle.statusColor(status))
         overlayView?.background = OverlayStyle.roundedDrawable(
@@ -391,7 +402,9 @@ class BridgeOverlayManager(
             text,
             bp.showStatus(),
             bp.showLastText(),
-            full
+            full,
+            progress,
+            progressElapsedMs(progress)
         )
         tv.isSingleLine = !full
         tv.maxLines = if (full) 3 else 1
@@ -399,7 +412,7 @@ class BridgeOverlayManager(
 
     // ---------------- 桌宠模式 ----------------
 
-    private fun showPet(status: String, text: String, event: String?) {
+    private fun showPet(status: String, text: String, event: String?, progress: BridgeProgress?) {
         if (bp.dismissed()) return
         val wantedId = bp.petId()
         val screen = ScreenMetricsReader.read(context)
@@ -413,7 +426,7 @@ class BridgeOverlayManager(
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
                 if (petRequestKey == reqKey) {
-                    updatePet(status, text, event)
+                    updatePet(status, text, event, progress)
                     return
                 }
                 // 设置页更换了桌宠、大小或重新安装了当前宠物包：重建窗口
@@ -537,10 +550,10 @@ class BridgeOverlayManager(
         if (!added) { resetViews(); return }
         petVisualSize = OverlaySize(petW, petH)
         petRequestKey = reqKey
-        updatePet(status, text, event)
+        updatePet(status, text, event, progress)
     }
 
-    private fun updatePet(status: String, text: String, event: String?) {
+    private fun updatePet(status: String, text: String, event: String?, progress: BridgeProgress?) {
         // DSH-Go 原生包直接消费每次轮询信号；Codex 行号稳定窗口只作用于旧图集播放器。
         nativePetView?.onAgentSignal(status, event)
         // 动作稳定窗口：同目标行连续 ≥2 次轮询才切换，避免状态抖动引发频繁变动作
@@ -559,12 +572,14 @@ class BridgeOverlayManager(
             }
             if (pendingRowCount >= 2) petView?.play(target, "$status|${event ?: ""}")
         }
+        petSpeaker.setCurrentPhaseIsPtc(progress?.phase == "ptc")
         petSpeaker.speakForStatus(status, event)
         // TTS 朗读最近输出与气泡显示无关：在气泡分支之外无条件调用，
         // 否则关闭「显示气泡」后 TTS 朗读会一并失效。
         // 用形参 text 而非字段 lastText：二者此刻相等，但形参才是本帧的真实输入，
         // 未来若有人在别处调用 updatePet 也不会错位（M3）。
         petSpeaker.speakContent(text, status, event)
+        petSpeaker.speakProgress(status, progress, progressElapsedMs(progress))
         petBubble?.let { bubble ->
             val key = "$status|${event ?: ""}"
             if (transientText != null) {
@@ -578,7 +593,7 @@ class BridgeOverlayManager(
                 completionClearRunnable?.let { handler.removeCallbacks(it) }
                 completionClearRunnable = null
             }
-            val bubbleText = buildPetBubbleText(status, text, event, petName)
+            val bubbleText = buildPetBubbleText(status, text, event, petName, progress, progressElapsedMs(progress))
             when {
                 // 完成气泡已到点收起：状态变化前保持收起，不被每轮轮询重新显示
                 isFinished && completionClearKey == key -> {
@@ -635,8 +650,15 @@ class BridgeOverlayManager(
         handler.postDelayed(r, holdMs)
     }
 
-    private fun buildPetBubbleText(status: String, text: String, event: String?, name: String): String =
-        OverlayText.petBubble(status, text, event, name, bp.showPetName(), bp.showStatus(), bp.showLastText())
+    private fun buildPetBubbleText(
+        status: String,
+        text: String,
+        event: String?,
+        name: String,
+        progress: BridgeProgress? = lastProgress,
+        elapsedMs: Long = progressElapsedMs(progress),
+    ): String =
+        OverlayText.petBubble(status, text, event, name, bp.showPetName(), bp.showStatus(), bp.showLastText(), progress, elapsedMs)
 
     /** 气泡独立悬浮窗：显示在宠物窗上方/下方（视空间而定），可点击，贴边时朝屏幕内侧对齐。 */
     private fun showBubbleWindow() {
@@ -838,7 +860,7 @@ class BridgeOverlayManager(
             cancelTransient()
             val s = lastStatus
             val t = lastText
-            if (s != null && t != null) updatePet(s, t, lastEvent)
+            if (s != null && t != null) updatePet(s, t, lastEvent, lastProgress)
         }
         transientRunnable = r
         handler.postDelayed(r, durationMs)
