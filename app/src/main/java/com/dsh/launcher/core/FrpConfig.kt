@@ -58,6 +58,8 @@ object FrpConfig {
         return if (v.all { it.code < 128 }) v else null
     }
 
+    fun isIpv4Literal(raw: String): Boolean = IPV4.matches(normalizeHost(raw) ?: "")
+
     fun publicHostFor(s: Settings): String {
         val explicit = normalizeHost(s.publicHost)
         return if (!explicit.isNullOrEmpty()) explicit else normalizeHost(s.serverAddr) ?: ""
@@ -118,11 +120,12 @@ object FrpConfig {
         return sb.append("\"").toString()
     }
 
-    fun buildToml(s: Settings, proxyBase: String, crtPath: String, keyPath: String): String {
+    fun buildToml(s: Settings, proxyBase: String, crtPath: String, keyPath: String, dnsServer: String? = null): String {
         val server = normalizeHost(s.serverAddr) ?: error("invalid serverAddr")
         val sb = StringBuilder()
         sb.append("serverAddr = ").append(tomlString(server)).append('\n')
         sb.append("serverPort = ").append(s.serverPort).append('\n')
+        if (!dnsServer.isNullOrBlank()) sb.append("dnsServer = ").append(tomlString(dnsServer.trim())).append('\n')
         sb.append("loginFailExit = false\n")
         sb.append("auth.method = \"token\"\n")
         sb.append("auth.token = ").append(tomlString(s.token)).append('\n')

@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.29.0**（versionCode 325）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.29.1**（versionCode 326；修复 Android 上 frpc 的 DNS 解析）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -229,6 +229,17 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 官方资产 `DshLauncher-v4.29.0.apk` **83,967,201 字节**，SHA-256 `6d7e9372e40a6e943cd467bdb83ef9bbb97c08b2a3c81ce1b367b46e27e15e8c`（并行分块下载完整文件独立计算，与 GitHub API asset digest 一致）；`aapt` 核验 `versionCode=325`、`versionName=4.29.0`；`apksigner` 验证 APK Signature Scheme v2 通过、唯一签名证书 DN `CN=DshLauncher, O=dsh`、证书 SHA-256 `ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3`（与 v4.25.0 起轮换后证书一致）。正式 CI 签名包与上文本地 Debug 包大小、哈希和签名不同。
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
+
+## v4.29.1 Android 上官方 frpc 的 DNS 解析修复（versionCode 326）
+
+- **根因**：v4.29.0 用官方纯 Go 静态 frpc 时没有生成顶层 `dnsServer`。Android 没有可供该进程读取的 `/etc/resolv.conf`，Go 解析器回退到 `[::1]:53`；当 `serverAddr` 是域名而非 IPv4（例如真实用户配置的 `frp-hat.com:8088`）时，日志每约 10 秒出现 `lookup frp-hat.com on [::1]:53 ... connection refused`，frpc 从未到登录/注册代理阶段，因此公网端口不可达。此前集成测试用 `127.0.0.1` 未覆盖域名解析路径。
+- **修复**：新增 [FrpDns.kt](app/src/main/java/com/dsh/launcher/core/FrpDns.kt)，运行时通过 `ConnectivityManager.activeNetwork` + `LinkProperties.dnsServers` 读取当前网络系统 DNS；纯策略优先第一个可用 IPv4 单播地址，跳过 loopback/any/link-local/multicast，仅在无 IPv4 时回退全局/ULA IPv6，不硬编码公共 DNS、不需要 root。`FrpConfig.buildToml` 新增可选 `dnsServer`（默认 null 保持旧调用兼容），仅域名型 `serverAddr` 输出顶层 TOML 行；IPv4 字面量不输出。DNS 属于当前网络而非用户设置，不写入 `FrpSettings`/SharedPreferences；`FrpConfigImport` 接受新生成配置里的 `dnsServer` 但忽略其设备相关值。
+- **生命周期与错误**：[FrpRuntime.kt](app/src/main/java/com/dsh/launcher/core/FrpRuntime.kt) 把本次选中的 DNS 同时用于配置文本、写入与 SHA-256 哈希；轮询 ensure 在系统 DNS 改变时重写私有 `frpc.toml` 并重启 frpc。域名型地址但无可用系统 DNS 时停止旧实例、不生成会回退 `[::1]` 的配置并显示“当前网络没有可用的系统 DNS，无法解析 frps 域名…”；恢复网络后自动重试。frpc 的 lookup/no such host/server misbehaving 错误归为可操作的“无法解析 frps 域名（系统 DNS：…）”并保留脱敏原文于日志；login failed/connection error 不误归为 DNS。token 继续替换 `***`。UI 状态卡新增当前系统 DNS 与进程存活时的“最近错误”，不伪报已连接。
+- **最终门禁**：JDK21 `./gradlew :app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL**，**46 个测试类 / 297 tests / 0 failures / 0 errors / 0 skipped**。新增 `FrpDnsTest` 4（IPv4 优先、IPv6 回退、拒绝非数字/环回/链路本地/any/多播、IPv4 字面量识别）；`FrpConfigTest` 6（新增 dnsServer 仅按需生成与 TOML 转义）；`FrpConfigImportTest` 8（新增含 dnsServer 的新生成配置可导入且不持久化 DNS）；原 `DshPublishingTest` 4、`FrpInstallerTest` 6 等保持通过。Debug APK **92,616,865 bytes**，SHA-256 `73ae2788ec1cf8a77db89ddc5f3b1f974204ee8d11e09c3aa94243bb90fa0435`。
+- **真机主号验证（803SH Android 11 arm64，Wi-Fi LinkProperties DNS 含 IPv6 ULA 与 IPv4 `192.168.31.1`）**：安装 v4.29.1/326 后保留并自动使用真实用户已保存配置，生成配置新增 `dnsServer = "192.168.31.1"`；修复前每10秒 `lookup ... [::1]` 报错消失，frpc 成功解析 `frp-hat.com` 并实际到达 Sakura 节点，界面显示系统 DNS 与真实服务器回应 `invalid configuration in upstream client, make sure token and user was set correctly`。因此 **DNS 缺陷已修复，但该 Sakura 定制节点仍拒绝上游 frpc**（Sakura 需要其定制客户端/协议；本补丁不把访问密钥当 token 绕过，也不宣称 Sakura 连通）。测试结束后将真实用户原配置按设备私有备份逐字节恢复（恢复前后 SHA-256 一致、16位访问密钥仍在、enabled=true、`frp-hat.com:8088`/TCP 21883/TLS false/HTTPS off），未回显或改写访问密钥。
+- **域名入口正向端到端**：使用临时官方 frps v0.72.1 Windows amd64（仅测试，官方 zip SHA-256 `a84999c49c57a6a984b294b569b4432529a526d3772e213da21eb8a2802f4e25`）监听宿主 17000/HTTPS 443，`adb reverse tcp:17000` 连接手机；合成测试配置 `serverAddr=test.localtest.me`（手机 Android 系统解析确认 127.0.0.1）与 `192.168.31.1` 自动 DNS、TLS 开启、合成测试 token、TCP 16080、HTTPS 同域名 + 临时自签证书。frps 日志确认 `client login info ... version [0.72.1] ... os [linux] arch [arm64]` 并注册 `[dsh-68d8deba-tcp]` 与 `[dsh-68d8deba-https]` 成功；DSH 启动公告为 `https://test.localtest.me/?token=<已脱敏>`；宿主经 frps 用 `Host: test.localtest.me:16080` 匿名访问 TCP 返回 DSH 401、错误 Host 返回 403，HTTPS `--resolve` + 测试 CA 返回 401、错误 SNI 握手失败，携带进程 token 经 HTTPS 兑换返回 303 且发放 Secure/HttpOnly/SameSite=Strict 官方会话；UI 显示 `运行中 · frpc 已连接 frps`、系统 DNS `192.168.31.1`，合成 token 未出现在 UI。
+- **解析失败与隔离**：合成配置使用不可解析域名 `does-not-exist.invalid`（DNS 仍为 `192.168.31.1`）：frpc 不退出并持续重试，UI 明确显示“最近错误：无法解析 frps 域名（系统 DNS：192.168.31.1）；请检查服务器地址、当前网络或系统 DNS 设置。”，登录状态为未连接；DSH 本机 `127.0.0.1:3080` 经 adb forward 仍返回 401，LAN `:3090` 监听保留。系统 DNS 随 Wi-Fi/移动数据切换的实机换网未强制实测，由运行期哈希/重选策略覆盖；无系统 DNS 时停止并提示的分支由纯策略单测覆盖，真实 Private DNS/严格按应用 VPN DNS 可用性需按网络环境判断。
+- **清理与边界**：临时 frps、测试证书/私钥、合成 prefs、诊断副本与测试截图均删除；主号真实配置已恢复，测试无合成凭据残留，`.dsh/.credentials.yaml` 仍仅保留原有设备记录（未新增远程测试绑定）。本轮只修 DNS 并升 v4.29.1/326；未实现 Sakura 引擎。
 ## v4.28.0 PTC 长任务进度反馈与桌宠三档缩小（versionCode 324）
 
 - **桌宠尺寸进一步调小**：参考机（360dp 宽 / 760dp 高）三档可见身体高度从 v4.27.0 的 56/76/100dp 调整为 **小 40dp / 中 56dp / 大 76dp**（中号缩小约 26%、小号缩小约 29%），Codex 与 DSH-Go 继续共用同一套 `PetDisplaySizing`、不透明轮廓裁剪与底部中心锚点；其余屏幕仍按短边/高度等比缩放、屏高 24% 封顶、28dp 保底。

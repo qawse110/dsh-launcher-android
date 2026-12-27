@@ -44,6 +44,7 @@ data class FrpSettingsUiState(
     val processAlive: Boolean = false,
     val connected: Boolean = false,
     val retryPending: Boolean = false,
+    val dnsServer: String? = null,
     val lastError: String? = null,
     val logs: List<String> = emptyList(),
     val busy: Boolean = false,
@@ -139,6 +140,11 @@ fun FrpSettingsScreen(
                     }
                     Text(phase, style = MiuixTheme.textStyles.title2, fontWeight = FontWeight.Bold, color = if (state.lastError != null && s.enabled) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface)
                     StatusLine("DSH 本机回环：" + (if (state.dshUp) "运行中" else "未运行") + " · frpc：" + (if (state.processAlive) "进程存活" else "未运行") + " · 登录状态：" + (if (state.connected) "已连接" else "未连接"))
+                    if (s.enabled && state.dnsServer != null) StatusLine("当前网络系统 DNS：" + state.dnsServer + "（已写入 frpc 配置用于解析 frps 域名）")
+                    if (s.enabled && state.lastError != null && state.processAlive) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("最近错误：" + state.lastError, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                    }
                     if (state.logs.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         SecondaryButton(if (showLogs) "收起 frpc 日志" else "展开 frpc 最近日志", onClick = { showLogs = !showLogs })

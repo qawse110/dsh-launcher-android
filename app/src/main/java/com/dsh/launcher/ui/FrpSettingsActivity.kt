@@ -121,6 +121,7 @@ class FrpSettingsActivity : AppCompatActivity() {
             processAlive = st.processAlive,
             connected = st.connected,
             retryPending = st.retryPending,
+            dnsServer = st.dnsServer,
             lastError = st.lastError,
             logs = st.logs,
             busy = busy,

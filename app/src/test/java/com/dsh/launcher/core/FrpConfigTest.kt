@@ -80,6 +80,14 @@ class FrpConfigTest {
         assertFalse(toml.contains("socks5") || toml.contains("localPort = 22"))
     }
 
+    @Test fun dnsServerIsEmittedOnlyWhenSelectedAndIsProperlyEscaped() {
+        val withDns = FrpConfig.buildToml(good.copy(tcpEnabled = true, httpsEnabled = false), "dsh-id", "/unused.crt", "/unused.key", "192.168.31.1")
+        assertTrue(withDns.contains("serverPort = 7000\ndnsServer = \"192.168.31.1\"\nloginFailExit = false\n"))
+        assertTrue(FrpConfig.buildToml(good.copy(tcpEnabled = true, httpsEnabled = false), "dsh-id", "/unused.crt", "/unused.key").contains("serverPort = 7000\nloginFailExit = false"))
+        val escaped = FrpConfig.buildToml(good.copy(tcpEnabled = true, httpsEnabled = false), "dsh-id", "/unused.crt", "/unused.key", "fd00::1\"x")
+        assertTrue(escaped.contains("dnsServer = \"fd00::1\\\"x\""))
+    }
+
     @Test fun tcpOnlyOmitsHttpsPluginAndTlsCanBeDisabled() {
         val s = good.copy(httpsEnabled = false, tlsEnabled = false)
         val toml = FrpConfig.buildToml(s, "dsh-id", "/unused.crt", "/unused.key")

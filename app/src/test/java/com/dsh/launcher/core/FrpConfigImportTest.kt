@@ -184,6 +184,32 @@ class FrpConfigImportTest {
             assertTrue(r.errors.isNotEmpty())
         }
     }
+    @Test fun acceptsGeneratedConfigWithDnsServerButDoesNotPersistIt() {
+        val text = """
+            serverAddr = "frp.example.com"
+            serverPort = 7000
+            dnsServer = "192.168.31.1"
+            loginFailExit = false
+            auth.method = "token"
+            auth.token = "dummy-token-for-tests"
+            transport.tls.enable = true
+            [[proxies]]
+            name = "dsh-example-tcp"
+            type = "tcp"
+            localIP = "127.0.0.1"
+            localPort = 3080
+            remotePort = 26080
+        """.trimIndent()
+        val r = FrpConfigImport.parse(text)
+        assertTrue(r.errors.toString(), r.ok)
+        val s = r.settings!!
+        assertEquals("frp.example.com", s.serverAddr)
+        assertEquals("dummy-token-for-tests", s.token)
+        assertEquals(26080, s.remotePort)
+        // Settings has no device-specific DNS field; fresh imports must select DNS from the new network.
+        assertTrue(FrpConfig.Settings::class.java.declaredFields.none { it.name == "dnsServer" })
+    }
+
     @Test fun utf8DecoderAcceptsBomAndRejectsInvalidOrOversizedBytes() {
         val bom = byteArrayOf(0xef.toByte(), 0xbb.toByte(), 0xbf.toByte(), 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte())
         assertEquals("abc", FrpConfigImport.decodeUtf8(bom).removePrefix("\uFEFF"))

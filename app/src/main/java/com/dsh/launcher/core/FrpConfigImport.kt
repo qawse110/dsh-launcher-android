@@ -62,11 +62,12 @@ object FrpConfigImport {
     private fun parseTomlSettings(text: String): FrpConfig.Settings {
         val parser = TomlParser(lexToml(text))
         val root = parser.parseDocument()
-        val allowedRoot = setOf("serverAddr", "serverPort", "auth", "transport", "proxies", "loginFailExit", "user", "clientID", "log", "webServer", "metricsServer")
+        val allowedRoot = setOf("serverAddr", "serverPort", "dnsServer", "auth", "transport", "proxies", "loginFailExit", "user", "clientID", "log", "webServer", "metricsServer")
         val unknownRoot = root.keys.firstOrNull { it !in allowedRoot }
         if (unknownRoot != null) throw Bad("不支持顶层配置项：" + unknownRoot)
         val serverAddr = root["serverAddr"] as? String ?: throw Bad("缺少 serverAddr")
         val serverPort = intVal(root["serverPort"] ?: 7000, "serverPort", 7000)
+        root["dnsServer"]?.let { if (it !is String) throw Bad("dnsServer 应为字符串") }
         val auth = mapVal(root["auth"], "auth")
         val unknownAuth = auth.keys.firstOrNull { it != "method" && it != "token" }
         if (unknownAuth != null) throw Bad("不支持 auth." + unknownAuth + "（仅支持 token 认证）")

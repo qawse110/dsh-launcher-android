@@ -23,6 +23,7 @@ object FrpRuntime {
         val connected: Boolean = false,
         val retryPending: Boolean = false,
         val pid: Int? = null,
+        val dnsServer: String? = null,
         val lastError: String? = null,
         val logs: List<String> = emptyList(),
     )
@@ -36,18 +37,34 @@ object FrpRuntime {
     private var failures = 0
     private var retryAt = 0L
     private var lastError: String? = null
+    private var lastDnsServer: String? = null
     private var orphanChecked = false
     private val logs = ArrayDeque<String>()
 
     private fun pidFile(ctx: Context) = File(FrpPrefs.rootDir(ctx), "frpc.pid")
 
+    internal fun redactToken(line: String, token: String): String = synchronized(lock) {
+        if (token.isNotEmpty()) {
+            if (token.length >= 4) line.replace(token, "***") else if (line.contains(token)) "[已隐藏包含凭据的日志行]" else line
+        } else line
+    }
+
     private fun appendLog(line: String, token: String) {
         synchronized(lock) {
-            val safe = if (token.isNotEmpty()) {
-                if (token.length >= 4) line.replace(token, "***") else if (line.contains(token)) "[已隐藏包含凭据的日志行]" else line
-            } else line
+            val safe = redactToken(line, token)
             if (logs.size >= 80) logs.removeFirst()
             logs.addLast(safe.take(300))
+        }
+    }
+
+    /** 把 frpc 原始错误转为可操作原因；不把登录/协议失败误判为 DNS。 */
+    internal fun describeErrorLine(line: String, token: String, dnsServer: String?): String {
+        val safe = redactToken(line, token).trim().take(260)
+        return when {
+            line.contains("connect to server error") && (line.contains("lookup ") || line.contains("no such host") || line.contains("server misbehaving")) ->
+                "无法解析 frps 域名（系统 DNS：" + (dnsServer ?: "未选择") + "）；请检查服务器地址、当前网络或系统 DNS 设置。"
+            line.contains("login to server failed") -> "登录 frps 失败：" + safe
+            else -> safe
         }
     }
 
@@ -89,8 +106,8 @@ object FrpRuntime {
         runCatching { pidFile(ctx).delete() }
     }
 
-    private fun writeConfigIfNeeded(ctx: Context, settings: FrpConfig.Settings, proxyBase: String): String {
-        val text = FrpConfig.buildToml(settings, proxyBase, FrpCertStore.certFile(ctx).absolutePath, FrpCertStore.keyFile(ctx).absolutePath)
+    private fun writeConfigIfNeeded(ctx: Context, settings: FrpConfig.Settings, proxyBase: String, dnsServer: String?): String {
+        val text = FrpConfig.buildToml(settings, proxyBase, FrpCertStore.certFile(ctx).absolutePath, FrpCertStore.keyFile(ctx).absolutePath, dnsServer)
         val md = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(StandardCharsets.UTF_8))
         val hash = md.joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xff) }
         val file = FrpPrefs.configFile(ctx)
@@ -109,10 +126,10 @@ object FrpRuntime {
         return hash
     }
 
-    private fun startLocked(ctx: Context, installed: FrpInstaller.InstalledFrp, settings: FrpConfig.Settings, hash: String) {
+    private fun startLocked(ctx: Context, installed: FrpInstaller.InstalledFrp, settings: FrpConfig.Settings, hash: String, dnsServer: String?) {
         val cfg = FrpPrefs.configFile(ctx)
         val proxyBase = FrpConfig.proxyBase(ctx)
-        writeConfigIfNeeded(ctx, settings, proxyBase)
+        writeConfigIfNeeded(ctx, settings, proxyBase, dnsServer)
         val pb = ProcessBuilder(installed.binary.absolutePath, "-c", cfg.absolutePath)
             .directory(ctx.filesDir)
             .redirectErrorStream(true)
@@ -144,7 +161,7 @@ object FrpRuntime {
                             connected = true; lastError = null
                         } else if (line.contains("try to connect to server") || line.contains("login to server failed") || line.contains("connect to server error") || (line.contains("proxy name") && line.contains("already in use"))) {
                             connected = false
-                            if (!line.contains("try to connect to server")) lastError = line.take(220)
+                            if (!line.contains("try to connect to server")) lastError = describeErrorLine(line, token, dnsServer)
                         }
                     }
                 }
@@ -190,12 +207,12 @@ object FrpRuntime {
         if (!orphanChecked) { orphanChecked = true; cleanupOrphan(app) }
         if (!settings.enabled) {
             if (current != null) stopLocked(app)
-            retryAt = 0L; lastError = null
+            retryAt = 0L; lastError = null; lastDnsServer = null
             return false
         }
         if (!validation.ok || installed == null) {
             if (current != null) stopLocked(app)
-            retryAt = 0L
+            retryAt = 0L; lastDnsServer = null
             return false
         }
         if (!dshUp) {
@@ -209,8 +226,20 @@ object FrpRuntime {
             return true
         }
         val proxyBase = FrpConfig.proxyBase(app)
+        // 域名解析必须使用当前 Android 网络下发的 DNS；DNS 变化要进入配置哈希以触发 frpc 重启。
+        val dnsPlan = FrpDns.plan(app, settings)
+        val dnsServer: String? = when (dnsPlan) {
+            is FrpDns.Plan.NotNeeded -> null
+            is FrpDns.Plan.Selected -> dnsPlan.server
+            is FrpDns.Plan.Unavailable -> {
+                if (current != null) stopLocked(app)
+                lastDnsServer = null; retryAt = 0L; lastError = dnsPlan.message
+                return false
+            }
+        }
+        lastDnsServer = dnsServer
         val hash = try {
-            val text = FrpConfig.buildToml(settings, proxyBase, FrpCertStore.certFile(app).absolutePath, FrpCertStore.keyFile(app).absolutePath)
+            val text = FrpConfig.buildToml(settings, proxyBase, FrpCertStore.certFile(app).absolutePath, FrpCertStore.keyFile(app).absolutePath, dnsServer)
             MessageDigest.getInstance("SHA-256").digest(text.toByteArray(StandardCharsets.UTF_8)).joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xff) }
         } catch (t: Throwable) { lastError = "生成 frpc 配置失败：" + (t.message ?: t.javaClass.simpleName); return false }
         val existing = current
@@ -222,7 +251,7 @@ object FrpRuntime {
         if (now < retryAt) return false
         try {
             logs.clear()
-            startLocked(app, installed, settings, hash)
+            startLocked(app, installed, settings, hash, dnsServer)
         } catch (t: Throwable) {
             current = null; connected = false
             failures = (failures + 1).coerceAtMost(6)
@@ -248,7 +277,7 @@ object FrpRuntime {
         synchronized(lock) {
             FrpPrefs.save(app, next)
             stopLocked(app)
-            failures = 0; retryAt = 0L; lastError = null
+            failures = 0; retryAt = 0L; lastError = null; lastDnsServer = null
             if (!next.enabled) connected = false else logs.clear()
         }
         val dshRunning = runCatching { DshFlow.isPortListening(LanAccessPolicy.WEB_PORT) }.getOrDefault(false)
@@ -265,7 +294,7 @@ object FrpRuntime {
 
     fun clearAll(ctx: Context, log: (String) -> Unit = {}): ApplyResult {
         val app = ctx.applicationContext
-        synchronized(lock) { stopLocked(app); failures = 0; retryAt = 0L; lastError = null; logs.clear() }
+        synchronized(lock) { stopLocked(app); failures = 0; retryAt = 0L; lastError = null; lastDnsServer = null; logs.clear() }
         FrpPrefs.clearSettings(app)
         val dshRunning = runCatching { DshFlow.isPortListening(LanAccessPolicy.WEB_PORT) }.getOrDefault(false)
         if (dshRunning && !DshPublishing.scriptMatches(app)) {
@@ -287,11 +316,11 @@ object FrpRuntime {
             installed = installed, enabled = s.enabled, configValid = v.ok, validationErrors = v.errors, certStatus = certs,
             dshUp = lastDshUp, processAlive = alive, connected = alive && connected,
             retryPending = s.enabled && v.ok && installed != null && lastDshUp && !alive && now < retryAt,
-            pid = if (alive) r?.pid else null, lastError = lastError, logs = synchronized(lock) { logs.toList() },
+            pid = if (alive) r?.pid else null, dnsServer = synchronized(lock) { lastDnsServer }, lastError = lastError, logs = synchronized(lock) { logs.toList() },
         )
     }
 
     internal fun resetForTest() {
-        synchronized(lock) { current = null; connected = false; lastDshUp = false; failures = 0; retryAt = 0L; lastError = null; orphanChecked = false; logs.clear() }
+        synchronized(lock) { current = null; connected = false; lastDshUp = false; failures = 0; retryAt = 0L; lastError = null; lastDnsServer = null; orphanChecked = false; logs.clear() }
     }
 }
