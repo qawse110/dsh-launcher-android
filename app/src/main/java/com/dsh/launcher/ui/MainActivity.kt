@@ -107,6 +107,8 @@ class MainActivity : AppCompatActivity() {
                 onTerminal = { openTerminal() },
                 onPlugins = { startActivity(Intent(this@MainActivity, PluginManagerActivity::class.java)) },
                 onOverlay = { startActivity(Intent(this@MainActivity, OverlaySettingsActivity::class.java)) },
+                onLanAccess = { startActivity(Intent(this@MainActivity, LanAccessActivity::class.java)) },
+                onFrpAccess = { startActivity(Intent(this@MainActivity, FrpSettingsActivity::class.java)) },
                 onSettings = { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) },
                 onHelp = { toggleHelp() },
                 onCore = { if (updateAvailable) startUpdate() else checkForUpdates(force = true) },

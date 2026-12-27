@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 局域网访问：读取网络接口、持有 mDNS 组播锁（均为 normal 权限，不申请定位） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- 共享安装/运行日志（/sdcard/Download/DshLauncher）尽力而为 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
@@ -50,6 +53,18 @@
             android:name=".ui.SettingsActivity"
             android:exported="false"
             android:label="设置" />
+
+        <activity
+            android:name=".ui.LanAccessActivity"
+            android:exported="false"
+            android:label="局域网访问" />
+
+        <activity
+            android:name=".ui.FrpSettingsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:label="FRP 远程访问" />
 
         <activity
             android:name=".ui.MagpieConfigActivity"

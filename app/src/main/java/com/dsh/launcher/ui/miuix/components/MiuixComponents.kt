@@ -378,6 +378,27 @@ fun MiuixConfirmDialog(
 
 private class TextSync(var lastReported: String)
 
+/** 密码输入遮挡：使用 Miuix 的 value-based TextField 以支持 visualTransformation。 */
+@Composable
+fun MiuixPasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label,
+        enabled = enabled,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+    )
+}
+
 /** Official RC06 state-based field; Activity 的字符串状态仍是唯一业务真源。 */
 @Composable
 fun MiuixInputField(

@@ -38,6 +38,8 @@ object DshFlow {
 
     /** 单 owner 闸门：线程异常终止可自愈，过期 owner 不会误清下一轮占用。 */
     internal val launchGate = FlowGate()
+    /** 串行化正常启动与发布参数重启，保证 kill 不会发生在另一个流程持闸门时。 */
+    private val publishRestartLock = Any()
 
     /** 是否有启动/安装流程正在执行（崩溃循环回滚判定用它避免抢跑）。 */
     fun isBusy(): Boolean = launchGate.isBusy()
@@ -108,7 +110,7 @@ object DshFlow {
         onState: ((String) -> Unit)? = null,
         onDone: ((Boolean) -> Unit)? = null,
         forceFullInstall: Boolean = false
-    ): Boolean {
+    ): Boolean = synchronized(publishRestartLock) {
         val ctx = context.applicationContext
         if (!launchGate.tryAcquire()) {
             onLog(">> 已有启动流程在执行中，忽略本次触发")
@@ -509,6 +511,8 @@ object DshFlow {
             val tailOffset = runCatching { File(FileLog.dir(ctx), WEB_LOG).length() }.getOrDefault(0L)
             if (waitForWebReady(ctx, 5_000, onLog, tailOffset)) {
                 onLog(">> dsh web 已在运行 (http://127.0.0.1:$WEB_PORT)")
+                runCatching { LanAccessRuntime.ensureForCurrentNetwork(ctx) }
+                runCatching { FrpRuntime.ensure(ctx) }
                 return true
             }
             onLog(">> 端口 $WEB_PORT 被残留进程占用但 web 无响应，清理后重新启动…")
@@ -520,7 +524,10 @@ object DshFlow {
         val launcher = webLauncherFile(ctx)
         launcher.parentFile?.mkdirs()
         // 0.3 起 web 默认主动拉起系统浏览器，嵌入式 WebView 启动器不需要；--no-open 关闭。
-        val nodeCmd = "${nodeDir.absolutePath}/bin/node --expose-internals --import ${ctx.filesDir.absolutePath}/fs-register.mjs ${cli.absolutePath} web --no-open"
+        // 局域网访问开启时仍只绑定 127.0.0.1；通过官方 trusted-host/public-url 让固定域名入口被上游认可。
+        val publishArgs = DshPublishing.args(ctx)
+        val baseNodeCmd = "${nodeDir.absolutePath}/bin/node --expose-internals --import ${ctx.filesDir.absolutePath}/fs-register.mjs ${cli.absolutePath} web --no-open"
+        val nodeCmd = if (publishArgs.isEmpty()) baseNodeCmd else baseNodeCmd + " " + publishArgs.joinToString(" ") + " "
         val tpl = runCatching { ctx.assets.open(WEB_LAUNCHER_TPL).use { it.readBytes().toString(Charsets.UTF_8) } }
             .getOrElse {
                 onLog("WARN: 启动脚本模板缺失，回退内置模板")
@@ -551,7 +558,12 @@ object DshFlow {
             return false
         }
         onLog(">> dsh web 已后台启动，等待 web 就绪（http://127.0.0.1:$WEB_PORT）…")
-        return waitForWebReady(ctx, 90_000, onLog, logOffsetBeforeStart)
+        val ready = waitForWebReady(ctx, 90_000, onLog, logOffsetBeforeStart)
+        if (ready) {
+            runCatching { LanAccessRuntime.ensureForCurrentNetwork(ctx) }
+            runCatching { FrpRuntime.ensure(ctx) }
+        }
+        return ready
     }
 
     /**
@@ -697,6 +709,33 @@ object DshFlow {
                 if (token.isEmpty()) base else base + marker + token
             }
         } catch (_: Throwable) { base }
+    }
+
+    /** 串行重启回环 DSH 以应用最新发布参数；LAN 与 FRP 都不能绕过同一启动闸门。 */
+    fun restartWebForPublishing(ctx: Context, log: (String) -> Unit = {}, onDone: ((Boolean) -> Unit)? = null): Boolean = synchronized(publishRestartLock) {
+        if (isBusy()) {
+            log("[publish] 另有启动/安装流程正在执行，未终止任何进程，稍后重试")
+            return false
+        }
+        val app = ctx.applicationContext
+        killAllNode(app) { log("[publish] $it") }
+        val deadline = android.os.SystemClock.elapsedRealtime() + 4000L
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (!isPortListening(WEB_PORT)) break
+            try { Thread.sleep(120) } catch (_: InterruptedException) { break }
+        }
+        return launch(
+            context = app,
+            mode = Mode.START_ONLY,
+            onLog = { log("[publish] $it") },
+            onDone = { ok ->
+                if (ok) {
+                    runCatching { LanAccessRuntime.ensureForCurrentNetwork(app) }
+                    runCatching { FrpRuntime.ensure(app) }
+                }
+                onDone?.invoke(ok)
+            },
+        )
     }
 
     private fun appendLogTail(file: File, maxLines: Int, onLog: (String) -> Unit) {
