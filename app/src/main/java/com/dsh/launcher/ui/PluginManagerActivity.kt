@@ -70,6 +70,13 @@ class PluginManagerActivity : AppCompatActivity() {
     /** 列表代数：异步健康检查回填前校验，避免旧结果覆盖新一轮刷新。 */
     @Volatile
     private var listGeneration = 0
+    /** 在线扩展当前来源（来自 profile dependencies），仅用于版本检查与更新执行。 */
+    @Volatile
+    private var installedSources: Map<String, PluginUpdateLogic.DependencySource> = emptyMap()
+    /** 更新检查代数：旧网络响应/旧扫描不得覆盖新列表或取消的操作。 */
+    @Volatile
+    private var updateGeneration = 0
+    private var pendingUpdateTargets: List<PluginUpdateLogic.DependencySource> = emptyList()
 
     /** 内置源可用性缓存（key=apkVer:id）。tar -tzf 要解压 30MB tgz，重活只许在后台跑且须缓存。 */
     private val srcAvailCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -99,6 +106,9 @@ class PluginManagerActivity : AppCompatActivity() {
                 onRepoChange = { repoInput = it },
                 onBack = { finish() },
                 onRefresh = { onManualRefresh() },
+                onCheckUpdates = { onCheckUpdates() },
+                onUpdatePlugin = { id -> requestUpdate(id) },
+                onUpdateAll = { requestUpdateAll() },
                 onBootstrap = { bootstrapNow() },
                 onReset = { resetBuiltins() },
                 onRewire = { rewireBuiltins() },
@@ -166,6 +176,7 @@ class PluginManagerActivity : AppCompatActivity() {
 
     private fun refreshList() {
         val gen = ++listGeneration
+        ++updateGeneration
 
         // 未就绪 → 引导卡
         if (!pluginsDir().exists()) {
@@ -183,9 +194,10 @@ class PluginManagerActivity : AppCompatActivity() {
             try { reconcileWeaveCompanion() } catch (t: Throwable) { appendLog("WARN Weave 配套插件对账异常：" + t.message) }
             val bundled = BUNDLED.sorted().map { id -> Triple(id, healthOf(id), readVersion(id)) }
             val presetOk = listOf("router-spec", "router-standard").any { File(presetsRoot(), it).exists() }
+            val dependencies = readDependencies()
             val extras = readBundles()
                 .filter { name -> name !in BASE_BUNDLES && BUNDLED.none { d -> name == d || name == "@dsh-external/$d" } }
-                .mapNotNull { name -> readInstalledPlugin(name) }
+                .mapNotNull { name -> readInstalledPlugin(name, dependencies[name].orEmpty()) }
             val issues = mutableListOf<Pair<String, String>>()
             for ((id, h, _) in bundled) when {
                 !h.dirExists -> issues.add(id to "目录缺失")
@@ -196,7 +208,7 @@ class PluginManagerActivity : AppCompatActivity() {
 
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != listGeneration) return@runOnUiThread
-                renderList(bundled, presetOk, extras, issues)
+                renderList(bundled, presetOk, extras, issues, dependencies)
             }
         }
     }
@@ -206,7 +218,8 @@ class PluginManagerActivity : AppCompatActivity() {
         bundled: List<Triple<String, BundledHealth, String>>,
         presetOk: Boolean,
         extras: List<PluginInfo>,
-        issues: List<Pair<String, String>>
+        issues: List<Pair<String, String>>,
+        dependencies: Map<String, String>,
     ) {
         val rows = bundled.map { (id, h, ver) ->
             val status = when {
@@ -222,12 +235,170 @@ class PluginManagerActivity : AppCompatActivity() {
             }
             PluginRowUi(id, PluginDisplay.title(id), BUNDLED_DESC[id] ?: "", ver, status, action)
         }
-        val extraRows = extras.map { info -> PluginRowUi(info.name, PluginDisplay.title(info.name), info.desc, info.version, "已装配", PluginRowAction.UNINSTALL) }
+        val sources = extras.associate { it.id to PluginUpdateLogic.dependencySource(it.id, dependencies[it.id].orEmpty()) }
+        installedSources = sources
+        val extraRows = extras.map { info ->
+            val src = sources.getValue(info.id)
+            val initial = when (src.kind) {
+                PluginUpdateLogic.SourceKind.NPM -> PluginUpdateUi.Checking
+                PluginUpdateLogic.SourceKind.GITHUB -> PluginUpdateUi.Checking
+                PluginUpdateLogic.SourceKind.LOCAL -> PluginUpdateUi.Skipped(src.reason.ifBlank { "本地/随包来源，不跟 npm 更新" })
+                PluginUpdateLogic.SourceKind.UNSUPPORTED -> PluginUpdateUi.Skipped(src.reason.ifBlank { "来源不支持自动更新" })
+            }
+            PluginRowUi(info.id, PluginDisplay.title(info.name), info.desc, info.version, "已装配", PluginRowAction.UNINSTALL, update = initial)
+        }
         ui = ui.copy(
             ready = true, loading = false, bundledCount = bundled.size, extraCount = extras.size,
             builtins = rows, presetOk = presetOk, extras = extraRows,
             issues = issues.map { (id, why) -> PluginDisplay.title(id) + "：" + why },
+            updatesChecking = sources.values.any { it.isNpm || it.isGithub },
         )
+        startUpdateCheck(entries = extras, sources = sources)
+    }
+
+    /** 后台联网检查 npm latest / GitHub HEAD；并发上限4，逐项回填且旧 generation 的结果直接丢弃。 */
+    private fun startUpdateCheck(entries: List<PluginInfo>, sources: Map<String, PluginUpdateLogic.DependencySource>) {
+        val gen = updateGeneration
+        val targets = sources.filterValues { it.isNpm || it.isGithub }
+        if (targets.isEmpty()) return
+        val versions = entries.associate { it.id to it.version }
+        val lockFile = File(profileWebDir(), "pnpm-lock.yaml")
+        val lockText = runCatching { if (lockFile.isFile) lockFile.readText() else "" }.getOrDefault("")
+        thread(name = "plugin-update-check") {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val latch = java.util.concurrent.CountDownLatch(targets.size)
+            for ((id, src) in targets) {
+                pool.execute {
+                    val status: PluginUpdateUi = try {
+                        when (src.kind) {
+                            PluginUpdateLogic.SourceKind.NPM -> {
+                                val installed = versions[id] ?: "?"
+                                if (PluginUpdateLogic.parseSemver(installed) == null) PluginUpdateUi.Failed("已安装版本无法比较")
+                                else {
+                                    val release = PluginReleaseSource.resolveNpm(id)
+                                    if (PluginUpdateLogic.npmHasUpdate(installed, release.version))
+                                        PluginUpdateUi.Available("v" + release.version, "当前 v" + installed + " → 最新 v" + release.version)
+                                    else PluginUpdateUi.UpToDate("已是最新 v" + installed)
+                                }
+                            }
+                            PluginUpdateLogic.SourceKind.GITHUB -> {
+                                val installed = src.pinnedCommit ?: PluginUpdateLogic.lockedGitCommit(lockText, id)
+                                val release = PluginReleaseSource.resolveGithubHead(src.coordinate)
+                                when {
+                                    installed == null -> PluginUpdateUi.Available(release.commit.take(7), "无法确认当前提交，可重新安装最新提交 " + release.commit.take(7))
+                                    installed == release.commit -> PluginUpdateUi.UpToDate("已是最新提交 " + installed.take(7))
+                                    PluginUpdateLogic.gitHasUpdate(installed, release.commit) -> PluginUpdateUi.Available(release.commit.take(7), "当前 " + installed.take(7) + " → 最新 " + release.commit.take(7))
+                                    else -> PluginUpdateUi.Failed("无法比较已安装提交与最新提交")
+                                }
+                            }
+                            else -> PluginUpdateUi.Skipped(src.reason)
+                        }
+                    } catch (t: Throwable) {
+                        PluginUpdateUi.Failed((t.message ?: t.javaClass.simpleName).take(180))
+                    }
+                    latch.countDown()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || gen != updateGeneration) return@runOnUiThread
+                        val next = ui.extras.map { row -> if (row.id == id) row.copy(update = status) else row }
+                        ui = ui.copy(extras = next, updatesChecking = next.any { it.update is PluginUpdateUi.Checking })
+                    }
+                }
+            }
+            runCatching { latch.await() }
+            pool.shutdown()
+        }
+    }
+
+    private fun onCheckUpdates() {
+        if (busy) {
+            toast("操作进行中，请稍候…")
+            return
+        }
+        refreshServiceState()
+        refreshList()
+        toast("正在重新检查在线扩展更新…")
+    }
+
+    private fun requestUpdate(id: String) {
+        if (guardBusy()) {
+            val src = installedSources[id] ?: return
+            val row = ui.extras.firstOrNull { it.id == id } ?: return
+            if (row.update !is PluginUpdateUi.Available) return
+            pendingUpdateTargets = listOf(src)
+            ui = ui.copy(dialog = PluginConfirmUi(
+                PluginConfirmKind.UPDATE_ONE, "更新 " + PluginDisplay.title(row.title) + "？",
+                "将重新解析并直接安装最新版本/最新 GitHub 提交。仅本次操作放开 pnpm 默认发布冷却期，可安装刚发布的版本；不修改全局配置，依赖构建脚本审批与 DSH 版本兼容检查仍然生效，因此仍可能安装失败。\n更新完成后需重启 DSH 才能加载新版本。继续？", "更新",
+            ))
+        }
+    }
+
+    private fun requestUpdateAll() {
+        if (!guardBusy()) return
+        val candidates = ui.extras.filter { it.update is PluginUpdateUi.Available }
+        val targets = candidates.mapNotNull { installedSources[it.id] }
+        if (targets.isEmpty()) {
+            toast("当前没有可更新的在线扩展")
+            return
+        }
+        pendingUpdateTargets = targets
+        ui = ui.copy(dialog = PluginConfirmUi(
+            PluginConfirmKind.UPDATE_ALL, "全部更新到最新版（" + targets.size + " 项）",
+            "将依次重新解析并安装 " + targets.size + " 个在线扩展的最新版本/默认分支最新提交。仅更新子进程放开 pnpm 默认发布冷却期，可安装刚发布的版本；不修改全局配置，依赖构建脚本审批与 DSH 版本兼容检查仍然生效，失败项保留并继续其余项。\n更新完成后需重启 DSH 才能加载新版本。继续？", "全部更新",
+        ))
+    }
+
+    private fun executeUpdates(targets: List<PluginUpdateLogic.DependencySource>) {
+        if (!guardBusy() || targets.isEmpty()) return
+        val wasUp = ui.serviceUp
+        setBusy(true)
+        ui = ui.copy(updateNotice = null)
+        thread(name = "plugin-updates") {
+            var okCount = 0
+            var failCount = 0
+            try {
+                appendLog(">> 更新在线扩展（" + targets.size + " 项）：仅放开 pnpm 发布冷却期")
+                ensureHarnessTools()
+                val cli = dshCliFile()
+                val node = File(File(nodeDir, "bin"), "node")
+                if (!cli.isFile) {
+                    appendLog("   ✗ dsh 未安装（请先完成一次自动安装）")
+                    failCount = targets.size
+                } else {
+                    val results = PluginUpdateManager.runSelected(targets, runner = { plan, label ->
+                        val cmd = node.absolutePath + " " + cli.absolutePath + " plugin --profile web " + plan.args.joinToString(" ")
+                        val env = baseEnv()
+                        // 只放开最低发布年龄；pnpm 的构建审批、可信度/异常来源和 DSH 兼容性保持默认拦截。
+                        env.putAll(plan.env)
+                        val code = runProcess(cmd, env, label)
+                        if (code == 0) {
+                            val actual = readInstalledPlugin(plan.packageName)?.version
+                            appendLog("   已安装：" + plan.target + (if (!actual.isNullOrBlank()) "（清单版本 " + actual + "）" else "（Git 提交以完整 SHA 固定）"))
+                        }
+                        code
+                    }, onLog = { appendLog(it) })
+                    okCount = results.count { it.second }
+                    failCount = results.count { !it.second }
+                }
+            } catch (t: Throwable) {
+                appendLog("更新异常：" + (t.message ?: t.javaClass.simpleName))
+                failCount += targets.size - okCount
+            } finally {
+                val notice = when {
+                    okCount > 0 && failCount > 0 -> "已更新 " + okCount + " 项，失败 " + failCount + " 项；失败项保持原版本，详见日志"
+                    okCount > 0 -> "已更新 " + okCount + " 项" + (if (wasUp) "，重启 DSH 后生效" else "")
+                    else -> "更新失败（" + failCount + " 项），原版本保持不变，详见日志"
+                }
+                appendLog(if (okCount > 0) "OK [update] " + notice else "FAIL [update] " + notice)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        ui = ui.copy(updateNotice = notice, restartNeeded = ui.restartNeeded || (okCount > 0 && wasUp))
+                    }
+                }
+                setBusy(false)
+                runCatching { reconcileWeaveCompanion() }
+                refreshListSafe()
+            }
+        }
     }
 
     /** 健康检测期间的概览占位。 */
@@ -373,9 +544,16 @@ class PluginManagerActivity : AppCompatActivity() {
 
     private fun profileNm() = File(profileWebDir(), "node_modules")
 
-    data class PluginInfo(val id: String, val name: String, val desc: String, val version: String)
+    data class PluginInfo(val id: String, val name: String, val desc: String, val version: String, val dependencySpec: String = "")
 
-    private fun readInstalledPlugin(name: String): PluginInfo? {
+    private fun readDependencies(): Map<String, String> {
+        return try {
+            val deps = JSONObject(profilePkg().readText()).optJSONObject("dependencies") ?: return emptyMap()
+            deps.keys().asSequence().associateWith { deps.optString(it, "") }
+        } catch (_: Throwable) { emptyMap() }
+    }
+
+    private fun readInstalledPlugin(name: String, dependencySpec: String = ""): PluginInfo? {
         val dir = resolvePackageDir(name) ?: return null
         val p = File(dir, "package.json")
         if (!p.exists()) return null
@@ -385,10 +563,10 @@ class PluginManagerActivity : AppCompatActivity() {
                 name,
                 j.optString("name", name),
                 j.optString("description", "").take(80),
-                j.optString("version", "?")
+                j.optString("version", "?"), dependencySpec
             )
         } catch (t: Throwable) {
-            PluginInfo(name, name, "", "?")
+            PluginInfo(name, name, "", "?", dependencySpec)
         }
     }
 
@@ -526,6 +704,7 @@ class PluginManagerActivity : AppCompatActivity() {
         when (request.kind) {
             PluginConfirmKind.REWIRE -> executeRewireBuiltins()
             PluginConfirmKind.RESET -> executeResetBuiltins()
+            PluginConfirmKind.UPDATE_ONE, PluginConfirmKind.UPDATE_ALL -> executeUpdates(pendingUpdateTargets)
         }
     }
 
@@ -728,6 +907,7 @@ class PluginManagerActivity : AppCompatActivity() {
                     onDone = { ok ->
                         setBusy(false)
                         refreshServiceState()
+                        if (ok && ui.restartNeeded) ui = ui.copy(restartNeeded = false, updateNotice = "DSH 已重启，更新后的插件已加载")
                         appendLog(if (ok) "✓ dsh 已重启（http://127.0.0.1:${DshFlow.WEB_PORT}）" else "✗ 重启失败，详见上方日志")
                     }
                 )
@@ -739,6 +919,15 @@ class PluginManagerActivity : AppCompatActivity() {
 /** 插件行动作，由 Activity 映射回原有安装/修复实现。 */
 internal enum class PluginRowAction { NONE, REPAIR, WIRE, UNINSTALL }
 
+internal sealed interface PluginUpdateUi {
+    data object None : PluginUpdateUi
+    data object Checking : PluginUpdateUi
+    data class UpToDate(val detail: String) : PluginUpdateUi
+    data class Available(val targetLabel: String, val detail: String) : PluginUpdateUi
+    data class Skipped(val reason: String) : PluginUpdateUi
+    data class Failed(val reason: String) : PluginUpdateUi
+}
+
 internal data class PluginRowUi(
     val id: String,
     val title: String,
@@ -746,6 +935,7 @@ internal data class PluginRowUi(
     val version: String,
     val status: String,
     val action: PluginRowAction,
+    val update: PluginUpdateUi = PluginUpdateUi.None,
 )
 
 internal data class PluginManagerUiState(
@@ -758,12 +948,15 @@ internal data class PluginManagerUiState(
     val builtins: List<PluginRowUi> = emptyList(),
     val presetOk: Boolean = false,
     val extras: List<PluginRowUi> = emptyList(),
+    val updatesChecking: Boolean = false,
+    val updateNotice: String? = null,
+    val restartNeeded: Boolean = false,
     val busy: Boolean = false,
     val logExpanded: Boolean = false,
     val logText: String = "",
     val dialog: PluginConfirmUi? = null,
 )
 
-internal enum class PluginConfirmKind { REWIRE, RESET }
+internal enum class PluginConfirmKind { REWIRE, RESET, UPDATE_ONE, UPDATE_ALL }
 
 internal data class PluginConfirmUi(val kind: PluginConfirmKind, val title: String, val message: String, val confirmText: String)

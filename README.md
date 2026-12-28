@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.29.1**（versionCode 326；修复 Android 上 frpc 的 DNS 解析）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.30.0**（versionCode 327；预装/插件更新跟随最新版，仅放开 pnpm 发布冷却期）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -230,6 +230,18 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
 
+
+## v4.30.0 预装最新版与在线扩展更新（versionCode 327）
+
+- **预装不再固定安装版本**：[PreinstallCatalog.kt](app/src/main/java/com/dsh/launcher/core/PreinstallCatalog.kt) 仍固定 19 项身份、标题、摘要与历史验证基线，但 npm 项不再把旧的 `@x.y.z` 直接传给安装器；顾问开发版不再固定历史提交。`PreinstallManager` 在每个待装项真正执行前调用 [PluginReleaseSource.kt](app/src/main/java/com/dsh/launcher/core/PluginReleaseSource.kt)：npm 查询包元数据 `dist-tags.latest`（官方 `registry.npmjs.org` 优先，失败回退 `registry.npmmirror.com`），顾问端查询其固定 GitHub 仓库默认分支 `HEAD` 的 40 位提交。解析失败该项明确失败，不偷偷回退目录里的旧版；每个解析结果仍须通过目录身份白名单精确校验（该包名 + 精确 SemVer，或该仓库 + 全 SHA），再经官方 `dsh plugin --profile web add` 安装并 `--save-exact`。预装选择/结果编码未变。
+- **预装页说明**：[PreinstallActivity.kt](app/src/main/java/com/dsh/launcher/ui/PreinstallActivity.kt) 不再展示固定 `@x.y.z`/固定提交作为安装目标，改为 npm 安装时解析 `latest`、GitHub 安装时解析默认分支最新提交；明确提示为获取刚发布版本只放开 pnpm 发布冷却期，构建脚本审批与 DSH 兼容检查仍生效，最新版仍可能被拒绝。
+- **插件页检查与更新**：[PluginUpdateLogic.kt](app/src/main/java/com/dsh/launcher/core/PluginUpdateLogic.kt) 纯规则识别 profile `dependencies` 来源（npm、GitHub URL/#ref、本地 file/link/workspace、非支持来源），严格比较 SemVer 并在需要时从 `pnpm-lock.yaml` 根 importer 只读解析已安装 Git 提交。`PluginManagerActivity` 进入/刷新后后台自动检查（并发上限 4，代数防旧结果回写）；每条在线扩展显示当前版本、来源与检查/可更新/已最新/失败状态，提供「重新检查」、单项「更新」与「全部更新至最新版」。内置 5 组件、路由预设、随包/本地依赖不检查不更新；npm 与所有通过 GitHub 安装的在线扩展（含顾问开发版）均覆盖。
+- **更新执行与生效**：[PluginUpdateManager.kt](app/src/main/java/com/dsh/launcher/core/PluginUpdateManager.kt) 在点击确认后对每项重新解析最新目标（不信任检查缓存）：npm 以 `包名@精确最新版本 --save-exact --registry=<返回最新版的官方/备用源>` 走同一官方 CLI；GitHub 解析默认分支最新 HEAD，以 `github:owner/repo#<完整SHA>` 重新安装。每项独立记录结果，失败继续其余项，成功按实际安装清单版本/提交刷新；用户确认前显示风险说明。更新完成后若 DSH 原本运行，提示需重启并显示「重启 DSH 以加载更新」按钮，成功重启后清除提示；不自动中断正在使用的 DSH。
+- **仅放开 pnpm 发布冷却期**：执行更新与预装的子进程仅注入 `pnpm_config_minimum_release_age=0`；不写 `.npmrc`/全局或 profile 配置，不传 `dangerouslyAllowAllBuilds`、`--ignore-scripts=false`、`allow-version`/`--accept-risk`，不关闭 `trustPolicy`/`blockExoticSubdeps`，不自动写 `allowBuilds`。依赖构建脚本审批、可信度/异常来源保护与 DSH 官方版本兼容性预检继续拦截；因此需要构建授权或声明不兼容 DSH 的最新插件仍会更新失败并保持原版本，日志给出官方原因。
+- **真实 pnpm 验证（宿主，官方 pnpm 11.7.0 与安装器一致）**：使用当前刚发布的 `dsh-context@0.101.1`（registry 时间 `2026-12-27T15:37:07.197Z`）在临时目录实测：显式启用 `minimumReleaseAge=1440` 时默认安装被拒（`ERR_PNPM_NO_MATURE_MATCHING_VERSION`，exit 1，未写入 package.json）；同一命令仅将子进程 `pnpm_config_minimum_release_age` 设为 0 后成功安装精确版（exit 0，package.json 为 `"dsh-context": "0.101.1"`）。`pnpm config list` 实测该 env 仅使 `minimumReleaseAge=0/null strict`，`dangerouslyAllowAllBuilds`、`ignoreScripts`、`trustPolicy`、`blockExoticSubdeps`、`allowBuilds` 均未设置。测试临时目录已删除。
+- **只读真实来源检查**：宿主按解析器相同 HTTP 逻辑查询官方 npm，`@liustack/modsearch`→`5.10.19`、`dsh-context`→`0.101.1`、`@weibaohui/dsh-continue`→`0.4.0`、`dshmarket`→`1.89.1`，均确认 `dist-tags.latest` 存在于 `versions`；顾问仓库 GitHub `commits/HEAD` 返回当前基线 `b517dda3c393…` 的 40 位 SHA。说明“最新版”确实会高于 v4.29.1 的固定清单，而顾问仓库当前未前进。
+- **最终门禁**：JDK21 `./gradlew :app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL**，**49 个测试类 / 311 tests / 0 failures / 0 errors / 0 skipped**。新增 `PluginUpdateLogicTest` 5（SemVer、来源分类、Git 锁文件解析、精确规格）、`PluginReleaseSourceTest` 5（官方源/备用源、错误响应、Git SHA/限频/格式，全假 HTTP 注入不联网）、`PluginUpdateManagerTest` 4（执行前重解析、实际 registry/save-exact、Git 全 SHA、顺序失败继续，并断言执行环境只有发布冷却期开关且不含脚本/信任/兼容豁免）；`PreinstallCatalogTest` 7 改写为身份/动态解析白名单/编解码回归。Debug APK **92,666,017 bytes**，SHA-256 `3ce05a258571f078acb701bc148b35c066461543502bd331680cf1f01bcc2974`。
+- **未在真机执行的部分**：当前连接的手机安装的是正式发布签名的 v4.29.1（非 debuggable），本轮未卸载用户正式版/清除其数据来安装 Debug 包。因此新插件页的自动检查/更新按钮、确认弹窗、重启提示的实屏布局与手势，以及完整 `dsh plugin add/update` 对真实 DSH profile 的在线更新/失败回退，仅通过编译、纯规则/假响应/注入 runner 测试及宿主 pnpm 实测覆盖；真机手测仍待安装新版本后确认。GitHub 私有仓库、非默认分支、需 `prepare` 构建的插件保持失败提示而不自动授权。
 ## v4.29.1 Android 上官方 frpc 的 DNS 解析修复（versionCode 326）
 
 - **根因**：v4.29.0 用官方纯 Go 静态 frpc 时没有生成顶层 `dnsServer`。Android 没有可供该进程读取的 `/etc/resolv.conf`，Go 解析器回退到 `[::1]:53`；当 `serverAddr` 是域名而非 IPv4（例如真实用户配置的 `frp-hat.com:8088`）时，日志每约 10 秒出现 `lookup frp-hat.com on [::1]:53 ... connection refused`，frpc 从未到登录/注册代理阶段，因此公网端口不可达。此前集成测试用 `127.0.0.1` 未覆盖域名解析路径。

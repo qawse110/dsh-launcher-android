@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.dsh.launcher.core.PreinstallCatalog
 import com.dsh.launcher.core.PreinstallPlugin
+import com.dsh.launcher.core.PreinstallSource
 import com.dsh.launcher.core.PreinstallStore
 import com.dsh.launcher.ui.miuix.components.*
 import top.yukonga.miuix.kmp.basic.Card
@@ -83,7 +84,7 @@ private fun PreinstallScreen(
                         title = "按需选择第三方扩展",
                         body = "5 个平台内置组件始终随包安装。下面可按需勾选运行中的 DSH " +
                             PreinstallCatalog.SOURCE_DSH_VERSION +
-                            " 的第三方扩展，选中后仅在安装阶段在线获取（npm / GitHub），不打入 APK。默认全部未选，不选也可继续。标注实验/开发版的插件可能有桌面依赖，请按需选择；Magpie 已移至启动器「设置」按需安装。",
+                            " 的第三方扩展，选中后仅在安装阶段在线获取（npm / GitHub），不打入 APK。npm 项在安装时解析 registry 的 latest 稳定版，GitHub 项解析默认分支最新提交；为获取刚发布的版本，本次安装仅放开 pnpm 的发布冷却期，依赖构建脚本审批与 DSH 版本兼容检查仍然生效，因此最新版可能仍被拒绝安装。默认全部未选，不选也可继续。标注实验/开发版的插件可能有桌面依赖，请按需选择；Magpie 已移至启动器「设置」按需安装。",
                     )
                 }
             }
@@ -97,14 +98,16 @@ private fun PreinstallScreen(
 
 @Composable
 private fun PreinstallPluginCard(item: PreinstallPlugin, checked: Boolean, onToggle: () -> Unit) {
-    val source = if (item.gitCommit != null) "GitHub" else "npm"
+    val target = if (item.source == PreinstallSource.GITHUB)
+        "GitHub · " + (item.githubRepo ?: item.packageName) + " · 默认分支最新提交（安装时解析）"
+    else "npm · " + item.packageName + "@latest（安装时解析）"
     Card(
         modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
         insideMargin = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
     ) {
         CheckboxPreference(
             title = item.title,
-            summary = "${item.summary}\n$source · ${item.spec}",
+            summary = "${item.summary}\n$target\n仅放开 pnpm 发布冷却期；构建脚本审批与 DSH 兼容检查仍生效。",
             checked = checked,
             onCheckedChange = { onToggle() },
             insideMargin = PaddingValues(horizontal = 10.dp, vertical = 10.dp),

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.dsh.launcher.ui.PluginManagerUiState
 import com.dsh.launcher.ui.PluginRowAction
 import com.dsh.launcher.ui.PluginRowUi
+import com.dsh.launcher.ui.PluginUpdateUi
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -29,6 +30,9 @@ internal fun MiuixPluginManagerScreen(
     onRepoChange: (String) -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onUpdatePlugin: (String) -> Unit,
+    onUpdateAll: () -> Unit,
     onBootstrap: () -> Unit,
     onReset: () -> Unit,
     onRewire: () -> Unit,
@@ -94,10 +98,15 @@ internal fun MiuixPluginManagerScreen(
                         ) { onPresetRewire() }
                     }
                     item { SectionTitle("已安装的在线扩展 · ${state.extraCount} 个") }
+                    if (state.extras.isNotEmpty()) {
+                        item { ExtrasUpdateCard(state, onCheckUpdates, onUpdateAll, onRestart) }
+                    }
                     if (state.extras.isEmpty()) {
                         item { StatusLine("还没有在线扩展。可以从下方安装，或在首次安装时选择预装插件。", modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)) }
                     } else {
-                        items(state.extras, key = { it.id }) { row -> PluginCard(row) { onUninstall(row.id) } }
+                        items(state.extras, key = { it.id }) { row ->
+                            PluginCard(row, enabled = !state.busy, onUpdate = { onUpdatePlugin(row.id) }) { onUninstall(row.id) }
+                        }
                     }
                     item { SectionTitle("安装在线扩展") }
                     item { InstallRepoCard(repoInput, state.busy, onRepoChange, onInstallRepo) }
@@ -168,7 +177,7 @@ private fun Metric(num: Int, label: String, modifier: Modifier = Modifier, color
 }
 
 @Composable
-private fun PluginCard(row: PluginRowUi, onAction: () -> Unit) {
+private fun PluginCard(row: PluginRowUi, enabled: Boolean = true, onUpdate: (() -> Unit)? = null, onAction: () -> Unit) {
     Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
@@ -178,12 +187,58 @@ private fun PluginCard(row: PluginRowUi, onAction: () -> Unit) {
                     StatusPill(row.status, if (row.action == PluginRowAction.UNINSTALL || row.action == PluginRowAction.NONE) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
                     if (row.version.isNotBlank()) { Spacer(Modifier.width(8.dp)); Text(row.version, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantActions) }
                 }
+                when (val u = row.update) {
+                    PluginUpdateUi.None -> Unit
+                    PluginUpdateUi.Checking -> Text("正在检查更新…", modifier = Modifier.padding(top = 5.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.primary)
+                    is PluginUpdateUi.UpToDate -> Text(u.detail, modifier = Modifier.padding(top = 5.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.primary)
+                    is PluginUpdateUi.Available -> Column(Modifier.padding(top = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        StatusPill("可更新 " + u.targetLabel, MiuixTheme.colorScheme.primary)
+                        Text(u.detail, style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    is PluginUpdateUi.Skipped -> Text(u.reason, modifier = Modifier.padding(top = 5.dp), style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    is PluginUpdateUi.Failed -> Text("检查失败：" + u.reason, modifier = Modifier.padding(top = 5.dp), style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.error)
+                }
             }
-            if (row.action != PluginRowAction.NONE) {
+            if (row.action != PluginRowAction.NONE || (onUpdate != null && row.update is PluginUpdateUi.Available)) {
                 Spacer(Modifier.width(8.dp))
-                val label = when (row.action) { PluginRowAction.REPAIR -> "修复"; PluginRowAction.WIRE -> "装配"; PluginRowAction.UNINSTALL -> "卸载"; else -> "" }
-                TextButton(label, onClick = onAction, minWidth = 48.dp, minHeight = 48.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    if (onUpdate != null && row.update is PluginUpdateUi.Available) {
+                        TextButton("更新", onClick = onUpdate, enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                    if (row.action != PluginRowAction.NONE) {
+                        val label = when (row.action) { PluginRowAction.REPAIR -> "修复"; PluginRowAction.WIRE -> "装配"; PluginRowAction.UNINSTALL -> "卸载"; else -> "" }
+                        TextButton(label, onClick = onAction, enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ExtrasUpdateCard(state: PluginManagerUiState, onCheck: () -> Unit, onUpdateAll: () -> Unit, onRestart: () -> Unit) {
+    val available = state.extras.count { it.update is PluginUpdateUi.Available }
+    Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("在线扩展更新", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
+                Text("检查 npm registry 的 latest 与 GitHub 默认分支 HEAD；仅预装/手动更新时安装最新版。", modifier = Modifier.padding(top = 3.dp), style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(when { state.updatesChecking -> "检查中"; available > 0 -> "可更新 $available"; else -> "检查完成" }, if (available > 0) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+        Text("更新时仅本次放开 pnpm 发布冷却期；构建脚本审批、可信度/异常来源及 DSH 版本兼容检查仍然生效。", modifier = Modifier.padding(top = 7.dp), style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        state.updateNotice?.let { notice ->
+            Text(notice, modifier = Modifier.padding(top = 7.dp), style = MiuixTheme.textStyles.footnote1, lineHeight = 19.sp, color = if (notice.startsWith("已更新") || notice.startsWith("DSH")) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            SecondaryButton("重新检查", onCheck, Modifier.weight(1f), enabled = !state.busy)
+            PrimaryButton(if (available > 0) "全部更新（$available）" else "全部更新至最新版", onUpdateAll, Modifier.weight(1f), enabled = !state.busy && !state.updatesChecking && available > 0)
+        }
+        if (state.restartNeeded) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("重启 DSH 以加载更新", onRestart, Modifier.fillMaxWidth(), enabled = !state.busy)
         }
     }
 }
