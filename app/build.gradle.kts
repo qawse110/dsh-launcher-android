@@ -5,6 +5,8 @@ plugins {
 
 android {
     namespace = "com.dsh.launcher"
+    // 仅隔离真机验收使用：-PdshTestSuffix=.controltest 可并存安装，不影响正式包名。
+    val dshTestSuffix = (project.findProperty("dshTestSuffix") as? String ?: "").takeIf { Regex("^\\.[a-z0-9]+$").matches(it) } ?: ""
     // compileSdk=35：与现有本地 SDK 环境匹配（android-36 platform 需另行下载）；
     // 代码未使用 API 36 特性，androidx 依赖（appcompat/material/core-ktx）均支持 35。
     compileSdk {
@@ -15,12 +17,12 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "com.dsh.launcher"
+        applicationId = "com.dsh.launcher" + dshTestSuffix
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 327
-        versionName = "4.30.0"
+        versionCode = 328
+        versionName = "4.31.0"
     }
 
     buildTypes {
@@ -85,6 +87,9 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 可选 Shizuku/SUI 后端：仅使用官方 binder API/provider，未授权时所有能力保持不可用。
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     // Miuix Android 模块按技能锁定 0.9.5-rc06；Compose 1.13 由官方构件传递。
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc06")

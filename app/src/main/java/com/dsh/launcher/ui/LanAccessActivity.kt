@@ -43,6 +43,7 @@ class LanAccessActivity : AppCompatActivity() {
                 onToggle = { checked -> onToggle(checked) },
                 onConfirmEnable = { confirmEnable() },
                 onCopyFixed = { copyFixedUrl() },
+                onCopyTailscale = { copyTailscaleUrl() },
             )
         }
     }
@@ -73,6 +74,12 @@ class LanAccessActivity : AppCompatActivity() {
             relayRunning = st.relayRunning,
             mdnsRunning = st.mdnsRunning,
             activeConnections = st.activeConnections,
+            tailscaleIp = st.tailscaleIp,
+            tailscaleInterface = st.tailscaleInterface,
+            tailscaleUrl = st.tailscaleUrl,
+            tailscaleRelayRunning = st.tailscaleRelayRunning,
+            tailscaleError = st.tailscaleError,
+            tailscaleActiveConnections = st.tailscaleActiveConnections,
             error = st.error,
             mdnsError = st.mdnsError,
             busy = busy,
@@ -118,7 +125,7 @@ class LanAccessActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 busy = false
                 notice = when {
-                    enable && ok -> "局域网访问已开启；若网络暂不可用，连接 Wi-Fi 后会自动发布固定地址。"
+                    enable && ok -> "访问已开启；连接 Wi-Fi 后自动发布固定 .local 地址，Tailscale 在线时自动增加其专属入口。"
                     enable -> "开启未完成：" + (st?.error ?: "启动流程可能正忙，请稍后重试")
                     ok -> "局域网入口已关闭；手机本机访问保持可用。"
                     else -> "关闭时遇到异常，请重试。"
@@ -126,6 +133,15 @@ class LanAccessActivity : AppCompatActivity() {
                 refresh()
             }
         }
+    }
+
+    private fun copyTailscaleUrl() {
+        val st = runCatching { LanAccessRuntime.status(this) }.getOrNull() ?: return
+        val url = st.tailscaleUrl ?: return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        runCatching { cm.setPrimaryClip(ClipData.newPlainText("DSH Tailscale 地址", url)) }
+        notice = "Tailscale 地址已复制：$url（仅同一 tailnet 且 ACL 允许的对端可达，需单独配对）"
+        refresh()
     }
 
     private fun copyFixedUrl() {

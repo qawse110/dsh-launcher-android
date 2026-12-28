@@ -18,6 +18,9 @@ object LanAccessPolicy {
         val isPointToPoint: Boolean = false,
     )
 
+    /** 仅 Tailscale 专用接口的 CGNAT IPv4；不进入普通 LAN 候选，不用于 mDNS。 */
+    data class TailscaleEndpoint(val interfaceName: String, val ipv4: String, val url: String)
+
     data class Plan(
         val enabled: Boolean,
         val hostname: String,
@@ -69,6 +72,28 @@ object LanAccessPolicy {
             .firstOrNull()
     }
 
+    /** 仅接受 Tailscale 自有接口（实际 tailscale0）且地址严格属于 100.64.0.0/10，不信任任意 tun/VPN。 */
+    fun isTailscaleInterface(name: String): Boolean = Regex("^tailscale[0-9]+$").matches(name.lowercase())
+
+    fun isTailscaleCgnat(ip: String): Boolean {
+        val nums = ipv4Parts(ip) ?: return false
+        return nums[0] == 100 && nums[1] in 64..127
+    }
+
+    fun selectTailscale(candidates: List<Candidate>): Candidate? {
+        return candidates.asSequence()
+            .filter { it.isUp && !it.isLoopback }
+            .filter { isTailscaleInterface(it.interfaceName) }
+            .filter { isTailscaleCgnat(it.ipv4) }
+            .sortedWith(compareBy<Candidate>({ it.interfaceName }, { it.ipv4 }))
+            .firstOrNull()
+    }
+
+    fun tailscaleEndpoint(candidate: Candidate): TailscaleEndpoint? {
+        if (!candidate.isUp || candidate.isLoopback || !isTailscaleInterface(candidate.interfaceName) || !isTailscaleCgnat(candidate.ipv4)) return null
+        return TailscaleEndpoint(candidate.interfaceName, candidate.ipv4, "http://${candidate.ipv4}:$LAN_PORT/")
+    }
+
     private fun allowedInterface(name: String): Boolean {
         val n = name.lowercase()
         if (n.startsWith("p2p")) return false
@@ -93,10 +118,14 @@ object LanAccessPolicy {
         }
     }
 
-    fun isRfc1918(ip: String): Boolean {
+    private fun ipv4Parts(ip: String): List<Int>? {
         val parts = ip.split(".")
-        if (parts.size != 4) return false
-        val nums = parts.map { p -> p.toIntOrNull()?.takeIf { it in 0..255 && (p.length == 1 || !p.startsWith("0")) } ?: return false }
+        if (parts.size != 4) return null
+        return parts.map { p -> p.toIntOrNull()?.takeIf { it in 0..255 && (p.length == 1 || !p.startsWith("0")) } ?: return null }
+    }
+
+    fun isRfc1918(ip: String): Boolean {
+        val nums = ipv4Parts(ip) ?: return false
         return when (nums[0]) {
             10 -> true
             172 -> nums[1] in 16..31

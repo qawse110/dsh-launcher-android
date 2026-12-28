@@ -40,6 +40,7 @@ class PluginManagerActivity : AppCompatActivity() {
             "dsh-status-bridge",
             "dsh-android-links",
             "dsh-advisor-mobile-patch",
+            "dsh-android-control",
         )
         val BUNDLED_DESC = mapOf(
             "dsh-web-mobile" to "移动端界面适配：抽屉、手势、键盘、返回与平板兼容（上游 dsh-web-mobile）",
@@ -47,6 +48,7 @@ class PluginManagerActivity : AppCompatActivity() {
             "dsh-status-bridge" to "把 DSH 运行状态显示在悬浮窗与通知中",
             "dsh-android-links" to "将共享存储软链到 dsh home，方便浏览工作区文件",
             "dsh-advisor-mobile-patch" to "顾问插件移动端界面补丁：修复竖屏设置行挤压、横向溢出并增大触控目标",
+            "dsh-android-control" to "手机操控（实验）：AI 经 phone_run_code 读屏/手势/输入；默认关闭，按应用原生确认，Root/Shizuku shell 每条确认",
         )
         const val PRESET_DIR = "router-preset"
         const val PRESET_DESC = "思维模式路由预设 · router-spec / router-standard"

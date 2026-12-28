@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.30.0**（versionCode 327；预装/插件更新跟随最新版，仅放开 pnpm 发布冷却期）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.31.0**（versionCode 328；开发中测试构建，新增默认关闭的手机操控原生插件与 LAN Tailscale 通道；由 Build APK artifact 提供测试包，不是正式 Release）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -231,6 +231,20 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 
 
 
+## v4.31.0 手机操控原生插件与 LAN Tailscale 通道（versionCode 328，开发中测试构建/未正式发布）
+
+新增内置、默认关闭的 `@dsh-external/dsh-android-control`，让模型通过专用 `phone_run_code`/`phone` 对象操控手机；不访问 npm，不随普通可选插件列表按需下载。插件说明与方法表见 [插件 README](app/src/main/assets/extra-plugins/dsh-android-control/README.md)。
+
+- **后端范围**：首版提供无障碍观察/操作 + Root（`/system/bin/su`）与 Shizuku/SUI 特权补充；ADB 仅保留接口，不实现。Shizuku 未安装/未授权时不可用；Root/SUI 等高权限后端由用户显式启用，每条特权 shell 都需原生逐条即时确认，不能记忆或自动批准。
+- **AI 工具**：[lib/index.js](app/src/main/assets/extra-plugins/dsh-android-control/lib/index.js) 在 DSH 注册 `phone_run_code`；[lib/worker.mjs](app/src/main/assets/extra-plugins/dsh-android-control/lib/worker.mjs) 在无 `process`/`require`、无原生 token 的隔离子 Worker 中运行 JS，提供跨调用持久变量与 `inspect`。普通 UI 操作首次逐应用/会话原生确认；`phone` 方法覆盖能力查询、应用/窗口状态、无障碍树（密码变体脱敏）、截图、点击/长按/拖动/滚动、粘贴/输入、按键与逐条确认的特权 shell。截图保存到私有目录只留最近 3 张并由模型另用 `read_image`；不等同官方 CUA 的内嵌 ImageBlock，也不强行接管 `cua_run_code`。
+- **原生隔离**：[ControlModels.kt](app/src/main/java/com/dsh/launcher/control/ControlModels.kt) 管偏好/参数化命令/内存审批；[ControlAccessibilityService.kt](app/src/main/java/com/dsh/launcher/control/ControlAccessibilityService.kt) 为与保活分离的独立无障碍服务；[ControlApprovalActivity.kt](app/src/main/java/com/dsh/launcher/control/ControlApprovalActivity.kt) 为不导出的原生风险确认页；[DeviceControlService.kt](app/src/main/java/com/dsh/launcher/control/DeviceControlService.kt) 前台服务只绑定 `127.0.0.1` 随机端口，用应用私有 bootstrap token/短期会话 token 认证。Worker 不接触桥 token；禁止操控本启动器自身、确认页与系统权限页，不自动解锁/绕过密码。停止/清除时释放原生引用并清理截图。UI 在主界面「手机操控」入口，可授权/撤销、检测 Root、进入系统无障碍/Shizuku 授权并停止控制。
+- **当前验证（2026-12-28）**：干净全量 JDK21 `./gradlew :app:clean :app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL**：**51 个测试类 / 320 tests / 0 failures / 0 errors / 0 skipped**；新增 `ControlCommandsTest` 3（参数化/转义/Shell 分隔等）、`ControlPluginContractTest` 2（内置身份、默认关闭桥、禁止自控/确认页、逐条审批等）及 JS Worker 宿主测试。Debug APK **93,065,228 bytes**，SHA-256 `83ec95fe4afb146e2474ea9fd8a4b477c306581b649f95c7141e8bd678276cf2`，versionCode 328/versionName 4.31.0。宿主 Node 模拟原生 bridge 端到端验证了 `phone_run_code` 注册、getCapabilities/getState/screenshot/pressKey/shell RPC、截图私有落盘、跨调用持久变量及抛错后持久状态恢复；未连接真实原生桥做端到端真机手势。
+- **真机验证边界**：使用 Gradle 测试属性 `-PdshTestSuffix=.controltest` 生成独立包名 `com.dsh.launcher.controltest`（正式默认包名/签名/版本大小计算不受影响）并已实际安装、启动确认可与官方签名 v4.30.0 共存，测试后已卸载且官方应用/数据未被覆盖。因首次安装引导/存储权限页面及高权限授权需要用户交互，本轮**未在真机上完成实际无障碍树/截图/点击/输入、Root/Shizuku/SUI 命令、原生审批弹窗、设置页手势及真实 DSH 进程加载 `phone_run_code` 的手测**。测试机有 APatch/`/system/bin/su`，无 Shizuku；Shizuku 反射 `newProcess` 路径与 SUI 兼容性尤其需真机验证。该功能属实验性原生插件，在上述真机项闭环前不应视为生产可用或安全审计通过；`features/control` 当前源码未提交、未推送、未发布。
+
+- **LAN 原生 Tailscale 通道（同一未发布版本新增）**：按用户确认的方案 A，`LanAccessPolicy` 保留原 Wi-Fi/热点/以太网 RFC1918 选择和固定 mDNS；新增独立判定只接受在线、非环回的 tailscale 专用接口（`^tailscale[0-9]+$`，允许其 POINTOPOINT 标记）与严格 `100.64.0.0/10` IPv4，不把任意 tun/VPN/蜂窝或公网地址纳入。`DshPublishing` 在 LAN 总开关开启时把 `100.x:3090` 追加为 DSH 的额外 `--trusted-host`，保留固定 `.local`（或 FRP 的）`--public-url` 优先级、不改 FRP；LAN 关闭绝不信任 Tailscale。
+- **双监听与撤下**：`LanAccessRuntime` 保留 Wi-Fi 中继/mDNS，另建独立 Tailscale 中继仅绑定 tailscale0 的 `100.x:3090`（不绑定 `0.0.0.0`、不跑跨隧道 mDNS、不依赖 root/ADB）。通过实际渲染脚本与当前 LAN/Tailscale 期望参数比对，Tailscale 上线、IP 变化或下线会停止旧监听并串行重启 DSH 使 trusted-host 真正加入/撤下；Wi-Fi 缺失/绑定失败与 Tailscale 缺失/绑定失败互不阻断。Tailscale 对端须在同一 tailnet 且 ACL 允许，仍使用 DSH 官方登录/配对；数值 IP authority 与 `.local`/FRP cookie 不通用，重新注册换 IP 后需重新配对。
+- **LAN 页面**：状态卡分开显示 Wi-Fi 中继/mDNS 与 Tailscale 中继、活动连接；新增「Tailscale 访问」卡片，在线时显示接口/IP、`http://100.x:3090/` 与复制按钮，未检测到/监听失败给出独立状态（不误报 Wi-Fi 未连接），并更新启用风险确认与安全边界说明：只额外绑定 LAN 开启时在线 Tailscale 地址，Tailscale 段由 WireGuard 加密但入口仍是 HTTP，仅靠 ACL + DSH 认证保护。
+- **Tailscale 验证（2026-12-28）**：全量门禁 **51 类 / 320 tests 全绿**，最终 Debug APK 为上面的 93,065,228 bytes / SHA-256。新增 `LanAccessPolicyTest` 共 8 项：Tailscale 接口/CGNAT 边界、POINTOPOINT 接受、错误接口/下线/环回拒绝、普通 LAN 不被抢占；`DshPublishingTest` 共 6 项：LAN/Tailscale/FRP 多 authority 顺序、去重、非法地址过滤、LAN 关闭不追加及 public-url 优先级保持。真实手机（官方签名 v4.30 非 debuggable，未覆盖其数据）只读确认 tailscale0 在线 `100.75.56.41/32`、旧版仅监听 `[::ffff:192.168.31.24]:3090`；另以同一手机 shell uid 的临时 netcat（测试后自动退出）验证 Android 平台允许在 `100.75.56.41:3090` 绑定，手机内 curl 该 Tailscale 地址收到自建响应 200。**该 netcat 仅证明系统绑定/本机路由可行，不是 v4.31 应用运行结果**；v4.31 Debug 未安装到手机/未完成应用双监听、DSH 参数重启、关闭撤下及从另一台真实 tailnet 对端的端到端访问与官方配对手测。宿主未观察到 Tailscale IP，需用户安装新版后用另一 tailnet 设备按卡片地址配对确认；IPv6-only Tailscale、ACL/休眠/换 IP 场景未实测，均列待验证。
 ## v4.30.0 预装最新版与在线扩展更新（versionCode 327）
 
 - **预装不再固定安装版本**：[PreinstallCatalog.kt](app/src/main/java/com/dsh/launcher/core/PreinstallCatalog.kt) 仍固定 19 项身份、标题、摘要与历史验证基线，但 npm 项不再把旧的 `@x.y.z` 直接传给安装器；顾问开发版不再固定历史提交。`PreinstallManager` 在每个待装项真正执行前调用 [PluginReleaseSource.kt](app/src/main/java/com/dsh/launcher/core/PluginReleaseSource.kt)：npm 查询包元数据 `dist-tags.latest`（官方 `registry.npmjs.org` 优先，失败回退 `registry.npmmirror.com`），顾问端查询其固定 GitHub 仓库默认分支 `HEAD` 的 40 位提交。解析失败该项明确失败，不偷偷回退目录里的旧版；每个解析结果仍须通过目录身份白名单精确校验（该包名 + 精确 SemVer，或该仓库 + 全 SHA），再经官方 `dsh plugin --profile web add` 安装并 `--save-exact`。预装选择/结果编码未变。

@@ -75,6 +75,36 @@ class LanAccessPolicyTest {
         assertNull(LanAccessPolicy.ipv4Bytes("8.8.8.8"))
     }
 
+    @Test fun tailscaleAcceptsOnlyTailscaleInterfaceInCgnatAndAllowsPointToPoint() {
+        val ts = c("tailscale0", "100.75.56.41", p2p = true)
+        val wifi = c("wlan0", "192.168.31.24")
+        assertEquals("tailscale0", LanAccessPolicy.selectTailscale(listOf(wifi, ts))?.interfaceName)
+        assertEquals("100.75.56.41", LanAccessPolicy.selectTailscale(listOf(ts))?.ipv4)
+        assertEquals("http://100.75.56.41:3090/", LanAccessPolicy.tailscaleEndpoint(ts)?.url)
+        // 普通 Wi-Fi 策略绝不因 Tailscale 被取代；Tailscale 也不抢占普通 LAN。
+        assertEquals("wlan0", LanAccessPolicy.select(listOf(wifi, ts))?.interfaceName)
+        assertNull(LanAccessPolicy.select(listOf(ts)))
+    }
+
+    @Test fun tailscaleCgnatBoundariesAndStrictInterfaceValidation() {
+        for (good in listOf("100.64.0.0", "100.64.0.1", "100.100.1.2", "100.127.255.255")) assertTrue(good, LanAccessPolicy.isTailscaleCgnat(good))
+        for (bad in listOf("100.63.255.255", "100.128.0.0", "100.64.01.1", "100.64.0", "100.64.0.256", "100.64.0.1:3090", "192.168.31.24", "8.8.8.8", "fd7a:115c:a1e0::1", "")) assertFalse(bad, LanAccessPolicy.isTailscaleCgnat(bad))
+        for (goodName in listOf("tailscale0", "tailscale1", "TailScale2")) assertTrue(goodName, LanAccessPolicy.isTailscaleInterface(goodName))
+        for (badName in listOf("tun0", "tailscale", "tailscale0evil", "xtailscale0", "rmnet_data0", "wlan0")) assertFalse(badName, LanAccessPolicy.isTailscaleInterface(badName))
+        val good = c("tailscale0", "100.75.56.41", p2p = true)
+        val rejected = listOf(
+            c("tun0", "100.75.56.41", p2p = true),
+            c("wlan0", "100.75.56.41"),
+            c("tailscale0", "100.128.0.1", p2p = true),
+            c("tailscale0", "192.168.31.24", p2p = true),
+            c("tailscale0", "100.75.56.41", up = false, p2p = true),
+            c("tailscale0", "100.75.56.41", loop = true, p2p = true),
+        )
+        assertTrue(rejected.all { LanAccessPolicy.selectTailscale(listOf(it)) == null })
+        assertNotNull(LanAccessPolicy.tailscaleEndpoint(good))
+        assertNull(LanAccessPolicy.tailscaleEndpoint(c("tun0", "100.75.56.41")))
+    }
+
     @Test fun `主机名为固定随机格式且每次随机不同`() {
         val a = LanAccessPolicy.newHostname()
         val b = LanAccessPolicy.newHostname()

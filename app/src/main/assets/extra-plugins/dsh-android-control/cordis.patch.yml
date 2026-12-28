@@ -1,0 +1,4 @@
+# dsh-android-control bundle：为 AI 提供受原生确认约束的 Android 手机操控工具。
+- insert:
+    - id: dsh-android-control
+      name: '@dsh-external/dsh-android-control'

@@ -109,6 +109,7 @@ class MainActivity : AppCompatActivity() {
                 onOverlay = { startActivity(Intent(this@MainActivity, OverlaySettingsActivity::class.java)) },
                 onLanAccess = { startActivity(Intent(this@MainActivity, LanAccessActivity::class.java)) },
                 onFrpAccess = { startActivity(Intent(this@MainActivity, FrpSettingsActivity::class.java)) },
+                onControl = { startActivity(Intent(this@MainActivity, ControlSettingsActivity::class.java)) },
                 onSettings = { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) },
                 onHelp = { toggleHelp() },
                 onCore = { if (updateAvailable) startUpdate() else checkForUpdates(force = true) },

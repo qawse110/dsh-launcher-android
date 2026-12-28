@@ -39,6 +39,7 @@ internal fun MiuixMainScreen(
     onOverlay: () -> Unit,
     onLanAccess: () -> Unit,
     onFrpAccess: () -> Unit,
+    onControl: () -> Unit,
     onSettings: () -> Unit,
     onHelp: () -> Unit,
     onCore: () -> Unit,
@@ -77,6 +78,8 @@ internal fun MiuixMainScreen(
                 ToolRow(R.drawable.ic_ux_lan, "局域网访问", "固定地址 · 官方远程配对", onLanAccess)
                 HorizontalDivider()
                 ToolRow(R.drawable.ic_ux_frp, "FRP 远程访问", "frpc · 公网固定入口（TCP / HTTPS）", onFrpAccess)
+                HorizontalDivider()
+                ToolRow(R.drawable.ic_ux_control, "手机操控（实验）", "AI 读屏/手势 · 无障碍、Root、Shizuku；默认关闭", onControl)
                 HorizontalDivider()
                 ToolRow(R.drawable.ic_ux_settings, "设置", "按需工具、环境与启动选项", onSettings)
             }

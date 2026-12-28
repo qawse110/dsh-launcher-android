@@ -27,12 +27,22 @@ object LanAccessRuntime {
         val error: String?,
         val mdnsError: String?,
         val activeConnections: Int,
+        val tailscaleIp: String? = null,
+        val tailscaleInterface: String? = null,
+        val tailscaleUrl: String? = null,
+        val tailscaleRelayRunning: Boolean = false,
+        val tailscaleError: String? = null,
+        val tailscaleActiveConnections: Int = 0,
     ) {
         val ready: Boolean get() = enabled && dshRunning && relayRunning && mdnsRunning
+        val tailscaleReady: Boolean get() = enabled && dshRunning && tailscaleRelayRunning
         val waitingForLan: Boolean get() = enabled && lanIp == null
     }
 
     private val relay = LanTcpRelay(upstreamPort = LanAccessPolicy.WEB_PORT)
+    private val tailscaleRelay = LanTcpRelay(upstreamPort = LanAccessPolicy.WEB_PORT)
+    private var boundTailscaleIp: String? = null
+    private var tailscaleError: String? = null
     private var mdns: MdnsResponder? = null
     private var boundIp: String? = null
     private var mdnsKey: String? = null
@@ -84,14 +94,19 @@ object LanAccessRuntime {
         val app = ctx.applicationContext
         val enabled = LanAccessPrefs.enabled(app)
         val host = LanAccessPrefs.hostname(app)
-        val plan = LanAccessPolicy.plan(enabled, host, readCandidates())
+        val candidates = readCandidates()
+        val plan = LanAccessPolicy.plan(enabled, host, candidates)
+        val ts = LanAccessPolicy.selectTailscale(candidates)?.let { LanAccessPolicy.tailscaleEndpoint(it) }
         // 不在主线程做 socket 探测：status() 由 UI 主线程每秒读取，使用后台协调器缓存的最近结果。
-        val dshUp = lastDshUp || relay.isRunning
+        val dshUp = lastDshUp || relay.isRunning || tailscaleRelay.isRunning
         return Status(
             enabled = enabled, hostname = host, authority = plan.authority, fixedUrl = plan.fixedUrl,
             lanIp = plan.lanIp, interfaceName = plan.interfaceName, fallbackUrl = plan.fallbackUrl,
             dshRunning = dshUp, relayRunning = relay.isRunning, mdnsRunning = mdns?.isRunning == true,
             error = lastError, mdnsError = mdnsError ?: mdns?.lastError, activeConnections = relay.connectionCount,
+            tailscaleIp = ts?.ipv4, tailscaleInterface = ts?.interfaceName, tailscaleUrl = ts?.url,
+            tailscaleRelayRunning = tailscaleRelay.isRunning && ts != null && boundTailscaleIp == ts.ipv4,
+            tailscaleError = tailscaleError, tailscaleActiveConnections = tailscaleRelay.connectionCount,
         )
     }
 
@@ -107,45 +122,59 @@ object LanAccessRuntime {
         }
         ensureNetworkCallbackLocked(app)
         val host = LanAccessPrefs.hostname(app)
-        val plan = LanAccessPolicy.plan(true, host, readCandidates())
+        val candidates = readCandidates()
+        val plan = LanAccessPolicy.plan(true, host, candidates)
+        val tailscale = LanAccessPolicy.selectTailscale(candidates)?.let { LanAccessPolicy.tailscaleEndpoint(it) }
         val dshUp = runCatching { DshFlow.isPortListening(LanAccessPolicy.WEB_PORT) && DshFlow.httpResponds(LanAccessPolicy.WEB_PORT) }.getOrDefault(false)
         lastDshUp = dshUp
-        val ip = plan.lanIp
-        if (dshUp && !webScriptHasLanArgs(app, host)) {
-            // 应用进程重建后 DSH 可能仍由旧脚本在跑：必须用带 trusted-host/public-url 的新脚本重启。
-            relay.stop()
-            boundIp = null
-            stopMdnsLocked()
+        // Tailscale 上线/下线/IP 变更会改变 LAN 管理的 trusted-host 集合，必须让 DSH 真正加载新参数或撤下旧 authority。
+        if (dshUp && !runCatching { DshPublishing.scriptMatches(app) }.getOrDefault(false)) {
+            stopGatewayLocked()
             lastError = null
             if (!restartForLanLocked(app) { msg -> AppLog.i("LanAccess", msg) }) {
-                lastError = "DSH 正在运行但尚未应用局域网参数，稍后重试"
+                lastError = "DSH 正在运行但尚未应用局域网/Tailscale 参数，稍后重试"
             }
             return
         }
-        if (!dshUp || ip == null) {
+        if (!dshUp) {
+            stopGatewayLocked()
+            lastError = null
+            return
+        }
+        // Wi-Fi 信道：固定 mDNS + RFC1918 地址监听；失败不影响独立的 Tailscale 信道。
+        val ip = plan.lanIp
+        if (ip == null) {
+            relay.stop(); boundIp = null; stopMdnsLocked(); lastError = null
+        } else if (relay.isRunning && boundIp == ip) {
+            ensureMdnsLocked(app, plan)
+        } else {
+            stopMdnsLocked()
             relay.stop()
             boundIp = null
-            stopMdnsLocked()
-            lastError = null
-            return
+            try {
+                relay.start(ip, LanAccessPolicy.LAN_PORT)
+                boundIp = ip
+                lastError = null
+                ensureMdnsLocked(app, plan)
+            } catch (t: Throwable) {
+                lastError = "端口 ${LanAccessPolicy.LAN_PORT} 无法在 $ip 监听：${t.message ?: t.javaClass.simpleName}"
+                boundIp = null
+                stopMdnsLocked()
+            }
         }
-        if (relay.isRunning && boundIp == ip) {
-            ensureMdnsLocked(app, plan)
-            return
+        // Tailscale 信道：独立绑定 tailscale0 分配的 100.64/10 地址，不绑定通配地址、不启动 mDNS。
+        if (tailscale == null) {
+            stopTailscaleLocked()
+        } else if (!(tailscaleRelay.isRunning && boundTailscaleIp == tailscale.ipv4)) {
+            tailscaleRelay.stop(); boundTailscaleIp = null; tailscaleError = null
+            try {
+                tailscaleRelay.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
+                boundTailscaleIp = tailscale.ipv4
+            } catch (t: Throwable) {
+                tailscaleRelay.stop(); boundTailscaleIp = null
+                tailscaleError = "Tailscale 地址 ${tailscale.ipv4}:${LanAccessPolicy.LAN_PORT} 无法监听：${t.message ?: t.javaClass.simpleName}"
+            }
         }
-        stopMdnsLocked()
-        relay.stop()
-        boundIp = null
-        try {
-            relay.start(ip, LanAccessPolicy.LAN_PORT)
-            boundIp = ip
-            lastError = null
-        } catch (t: Throwable) {
-            lastError = "端口 ${LanAccessPolicy.LAN_PORT} 无法在 $ip 监听：${t.message ?: t.javaClass.simpleName}"
-            stopMdnsLocked()
-            return
-        }
-        ensureMdnsLocked(app, plan)
     }
 
     private fun ensureMdnsLocked(app: Context, plan: LanAccessPolicy.Plan) {
@@ -177,21 +206,26 @@ object LanAccessRuntime {
         mdnsError = null
     }
 
+    private fun stopTailscaleLocked() {
+        tailscaleRelay.stop()
+        boundTailscaleIp = null
+        tailscaleError = null
+    }
+
     private fun stopGatewayLocked() {
         relay.stop()
         boundIp = null
         stopMdnsLocked()
+        tailscaleRelay.stop()
+        boundTailscaleIp = null
+        tailscaleError = null
     }
 
-    /** 用户切换开关：开启时若 DSH 已在跑但未带 LAN 参数，需重启本机 web（仍回环）后再放流。 */
-    private fun webScriptHasLanArgs(app: Context, host: String): Boolean = runCatching {
-        DshFlow.webLauncherFile(app).readText().contains("--trusted-host $host:${LanAccessPolicy.LAN_PORT}")
-    }.getOrDefault(false)
-
+    /** 用户切换开关：开启时若 DSH 已在跑但未带当前 LAN/Tailscale 参数，需重启本机 web（仍回环）后再放流。 */
     private fun restartForLanLocked(app: Context, log: (String) -> Unit): Boolean {
-        log("[lan] DSH 正在运行但未带局域网参数，重启本机回环 web 以启用安全入口…")
+        log("[lan] DSH 正在运行但未带当前局域网/Tailscale 参数，重启本机回环 web 以更新安全入口…")
         val launched = DshFlow.restartWebForPublishing(app, log) { ok ->
-            if (!ok) runCatching { relay.stop() }
+            if (ok) runCatching { ensureForCurrentNetwork(app) }
         }
         return launched
     }
@@ -204,12 +238,19 @@ object LanAccessRuntime {
             stopGatewayLocked()
             lastError = null
             unregisterNetworkCallbackLocked(app)
+            // 立即停止两路监听后，若 DSH 仍在运行且脚本还信任旧 LAN/Tailscale authority，将其撤下（保留仍有效的 FRP 参数）。
+            val running = runCatching { DshFlow.isPortListening(LanAccessPolicy.WEB_PORT) }.getOrDefault(false)
+            if (running && !runCatching { DshPublishing.scriptMatches(app) }.getOrDefault(false)) {
+                val launched = restartForLanLocked(app, log)
+                if (!launched) lastError = "入口已停止，但 DSH 撤下参数未启动；稍后会自动重试"
+                return launched
+            }
             return true
         }
         LanAccessPrefs.setEnabled(app, true)
         val host = LanAccessPrefs.hostname(app)
         val running = runCatching { DshFlow.isPortListening(LanAccessPolicy.WEB_PORT) }.getOrDefault(false)
-        if (running && !webScriptHasLanArgs(app, host)) {
+        if (running && !runCatching { DshPublishing.scriptMatches(app) }.getOrDefault(false)) {
             val ok = restartForLanLocked(app, log)
             if (!ok) lastError = "无法启动 DSH 以应用局域网参数（已有启动流程在执行？）"
             return ok

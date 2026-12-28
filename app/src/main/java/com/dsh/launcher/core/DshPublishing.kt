@@ -11,12 +11,18 @@ object DshPublishing {
         return if (v.ok) s else null
     }
 
-    fun buildArgs(lanEnabled: Boolean, lanHost: String, frp: FrpConfig.Endpoints?): List<String> {
+    fun buildArgs(lanEnabled: Boolean, lanHost: String, frp: FrpConfig.Endpoints?, tailscaleIps: List<String> = emptyList()): List<String> {
         val trusted = ArrayList<String>()
         if (frp != null) trusted.addAll(frp.trustedHosts)
         if (lanEnabled && lanHost.isNotBlank()) {
             val lanAuthority = lanHost + ":" + LanAccessPolicy.LAN_PORT
             if (!trusted.contains(lanAuthority)) trusted.add(lanAuthority)
+            // Tailscale 只增加受信任的数值 IP authority，仍是 LAN 的附加通道；绝不取代固定 .local public-url。
+            for (ip in tailscaleIps) {
+                if (!LanAccessPolicy.isTailscaleCgnat(ip)) continue
+                val authority = ip + ":" + LanAccessPolicy.LAN_PORT
+                if (!trusted.contains(authority)) trusted.add(authority)
+            }
         }
         if (trusted.isEmpty() && frp?.publicUrl == null) return emptyList()
         val args = ArrayList<String>()
@@ -31,7 +37,10 @@ object DshPublishing {
         val lanHost = if (lanEnabled) LanAccessPrefs.hostname(ctx) else ""
         val active = activeFrp(ctx)
         val endpoints = active?.let { FrpConfig.endpoints(it) }
-        return buildArgs(lanEnabled, lanHost, endpoints)
+        val tailscaleIps = if (lanEnabled) {
+            runCatching { listOfNotNull(LanAccessPolicy.selectTailscale(LanAccessRuntime.readCandidates())?.ipv4) }.getOrDefault(emptyList())
+        } else emptyList()
+        return buildArgs(lanEnabled, lanHost, endpoints, tailscaleIps)
     }
 
     /** 从已渲染启动脚本取 web --no-open 之后的实际参数；用于判断运行中的 DSH 是否需重启。 */
