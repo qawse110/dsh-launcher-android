@@ -227,12 +227,12 @@ class DeviceControlService : Service() {
         internal fun grantsFor(session: String) = grants[session]?.toList() ?: emptyList()
         fun rootAllowed(ctx: Context): Boolean = rootProbeOk && ControlPrefs.allowRoot(ctx)
         fun probeRoot(ctx: Context): Boolean { val r = runPrivilegedRaw("root", "id", 15_000); rootProbeOk = r.exit == 0 && r.text.contains("uid=0"); return rootProbeOk }
-        fun shizukuReady(ctx: Context): Boolean = ControlPrefs.allowShizuku(ctx) && runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+        fun shizukuReady(ctx: Context): Boolean = ShizukuGateway.ready(ctx, allowBlockingProbe = true)
         private fun privilegedBackend(ctx: Context): String? = when { rootAllowed(ctx) -> "root"; shizukuReady(ctx) -> "shizuku"; else -> null }
         private fun privilegedBackend(): String? = service?.let { privilegedBackend(it) }
         private fun runPrivileged(backend: String, cmd: String, timeout: Long): ExecResult = runPrivilegedRaw(backend, cmd, timeout)
         private fun runPrivilegedRaw(backend: String, cmd: String, timeout: Long): ExecResult {
-            val p: Process = try { if (backend == "root") ProcessBuilder("/system/bin/su", "-c", cmd).start() else { val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java); m.isAccessible = true; m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process } } catch (t: Throwable) { return ExecResult(-1, ByteArray(0), "无法启动 " + backend + "：" + (t.cause?.message ?: t.message ?: t.javaClass.simpleName)) }
+            val p: Process = try { if (backend == "root") ProcessBuilder("/system/bin/su", "-c", cmd).start() else ShizukuGateway.startProcess(cmd) } catch (t: Throwable) { if (backend == "shizuku") ShizukuGateway.clearVerification(); return ExecResult(-1, ByteArray(0), "无法启动 " + backend + "：" + (t.cause?.message ?: t.message ?: t.javaClass.simpleName)) }
             val out = ByteArrayOutputStream(); val err = ByteArrayOutputStream(); val t1 = Thread { runCatching { p.inputStream.use { it.copyTo(out) } } }; val t2 = Thread { runCatching { p.errorStream.use { it.copyTo(err) } } }; t1.start(); t2.start()
             val finished = runCatching { p.waitFor(timeout, TimeUnit.MILLISECONDS) }.getOrDefault(false)
             if (!finished) { runCatching { p.destroyForcibly() }; return ExecResult(-124, out.toByteArray(), "执行超时，已终止。\n" + err.toString(Charsets.UTF_8.name())) }

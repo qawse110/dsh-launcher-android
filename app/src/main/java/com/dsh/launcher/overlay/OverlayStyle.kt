@@ -9,9 +9,12 @@ import android.view.WindowManager
  */
 object OverlayStyle {
 
+    /** 悬浮窗使用物理屏幕坐标并允许贴到四边（仍由 OverlayGeometry 夹紧，不会移出屏幕）；同时覆盖状态栏/导航栏区域。 */
     fun overlayFlags(): Int =
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
     fun statusBackground(status: String): Int = when (status) {
         "running" -> 0xEE182238.toInt()

@@ -9,6 +9,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.dsh.launcher.control.ShizukuControlPolicy
+import com.dsh.launcher.control.ShizukuUiModel
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -20,6 +22,7 @@ data class ControlSettingsUiState(
     val rootAuthorized: Boolean = false,
     val shizukuAllowed: Boolean = false,
     val shizukuReady: Boolean = false,
+    val shizuku: ShizukuUiModel = ShizukuControlPolicy.evaluate(false, false, false, false, false),
     val pending: Int = 0,
     val authorizedGrants: List<String> = emptyList(),
     val busy: Boolean = false,
@@ -51,8 +54,8 @@ fun ControlSettingsScreen(state: ControlSettingsUiState, onBack: () -> Unit, onT
                 SecondaryButton(if (state.rootAllowed) "撤销 Root 后端" else "授权 / 检测 Root", onClick = onRoot, enabled = !state.busy)
                 HorizontalDivider()
                 Text("Shizuku / SUI", style = MiuixTheme.textStyles.title2)
-                StatusLine(if (state.shizukuReady) "已授权：通过 shell uid 提供特权操作。" else if (!state.shizukuAllowed) "未允许" else "已允许；请确认已安装、启动 Shizuku 或 SUI 并获系统授权。")
-                SecondaryButton(if (state.shizukuAllowed) "撤销 Shizuku/SUI 后端" else "请求 Shizuku/SUI 授权", onClick = onShizuku, enabled = !state.busy)
+                StatusLine(state.shizuku.status)
+                SecondaryButton(state.shizuku.button, onClick = onShizuku, enabled = !state.busy && state.shizuku.action != com.dsh.launcher.control.ShizukuAction.NONE)
                 HorizontalDivider()
                 Text("ADB 后端", style = MiuixTheme.textStyles.title2)
                 StatusLine("下一阶段支持：本版仅预留统一接口，不会声称 ADB 可用。")

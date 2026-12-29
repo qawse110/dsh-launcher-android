@@ -84,6 +84,8 @@ class BridgeOverlayManager(
     private var nativePetView: DshGoPetView? = null
     /** 原生/Codex 请求键：id + 尺寸 + 原生安装时间，安装完新版立刻重建。 */
     private var petRequestKey: String? = null
+    /** 当前宠物窗口建立时使用的旋转后可用内容区；坐标必须与 OverlayGeometry.screenSize() 同一坐标系。 */
+    private var petWindowBounds: OverlaySize? = null
     private var nativeDragActive = false
     private var petLoadedId: String? = null
     private var petName: String = ""
@@ -369,6 +371,7 @@ class BridgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             x = bp.pillX(dp(10))
             // 默认放低一些，避免覆盖应用标题区（y=80 会遮住主界面标题）
             y = bp.pillY(dp(150))
@@ -420,14 +423,29 @@ class BridgeOverlayManager(
         val wantedHeight = PetDisplaySizing.scaledVisibleHeightDp(bp.petSize(), screen)
         val nativeBody = wantedHeight
         val nativePet = DshGoPetStore.findByOverlayId(context, wantedId)
-        // 屏幕尺寸进键：旋转/改分辨率/改密度后窗口按新尺寸重建，而不是沿用旧像素。
+        val windowBounds = ScreenMetricsReader.readWindowSize(context)
+        // 屏幕尺寸进键：旋转/改分辨率/改密度/可用内容区变化后窗口按新尺寸重建，而不是沿用旧像素。
         val reqKey = wantedId + "|" + wantedHeight + "|" + nativeBody + "|" + (nativePet != null) + "|" +
-            (nativePet?.meta?.installedAt ?: 0L) + "|" + screen.widthPx + "x" + screen.heightPx + "@" + screen.density
+            (nativePet?.meta?.installedAt ?: 0L) + "|" + screen.widthPx + "x" + screen.heightPx + "@" + screen.density +
+            "|win" + windowBounds.width + "x" + windowBounds.height
+        var carriedPoint: OverlayPoint? = null
+        var carriedHome: OverlayPoint? = null
+        var oldBounds: OverlaySize? = null
+        var oldWindow: OverlaySize? = null
         if (overlayView != null) {
             if (overlayView?.isAttachedToWindow == true) {
                 if (petRequestKey == reqKey) {
                     updatePet(status, text, event, progress)
                     return
+                }
+                // 旋转/分屏/退出分屏：先记住旧窗口的实际锚点再重建，随后按新可用区反向映射，避免跳回竖屏像素或贴错边。
+                val oldP = overlayParams
+                val oldB = petWindowBounds
+                val oldW = petVisualSize
+                if (oldP != null && oldB != null && oldW != null && (oldB.width != windowBounds.width || oldB.height != windowBounds.height)) {
+                    carriedPoint = OverlayPoint(oldP.x, oldP.y); oldBounds = oldB; oldWindow = oldW
+                    val hx = bp.petHomeX(); val hy = bp.petHomeY()
+                    if (hx >= 0 && hy >= 0) carriedHome = OverlayPoint(hx, hy)
                 }
                 // 设置页更换了桌宠、大小或重新安装了当前宠物包：重建窗口
                 resetViews()
@@ -524,6 +542,7 @@ class BridgeOverlayManager(
             addView(petToAdd, LinearLayout.LayoutParams(petW, petH))
             setOnTouchListener(overlayTouchListener)
         }
+        var placedPosition = OverlayPoint(0, 0)
         overlayParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -532,24 +551,37 @@ class BridgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            // 保存的坐标来自上一次分辨率，先按当前屏幕夹紧再落窗，避免换分辨率后桌宠跑到屏外。
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            // 所有位置/夹紧统一使用旋转后的物理屏幕尺寸；窗口 flag/cutout 模式允许真正到达四边。
             val saved = OverlayPoint(
-                bp.petX(screen.widthPx - dp(150)),
-                bp.petY(screen.heightPx - dp(420)),
+                bp.petX(windowBounds.width - dp(150)),
+                bp.petY(windowBounds.height - dp(420)),
             )
+            val rawPosition = if (carriedPoint != null && oldBounds != null && oldWindow != null) {
+                OverlayGeometry.remapPosition(carriedPoint, oldBounds, oldWindow, windowBounds, OverlaySize(petW, petH), dp(4))
+            } else saved
             val clamped = OverlayGeometry.clampToScreen(
-                saved,
+                rawPosition,
                 OverlaySize(petW, petH),
-                OverlaySize(screen.widthPx, screen.heightPx),
+                windowBounds,
                 dp(4),
             )
+            placedPosition = clamped
             x = clamped.x
             y = clamped.y
         }
         val added = overlayView?.let { windows.add(it, overlayParams ?: return@let false) } == true
         if (!added) { resetViews(); return }
         petVisualSize = OverlaySize(petW, petH)
+        petWindowBounds = windowBounds
         petRequestKey = reqKey
+        // 首次落窗/旋转重映射后的合法坐标立即持久化，后续动画/重启不再用旧方向像素。
+        bp.savePetPosition(placedPosition.x, placedPosition.y)
+        // 停靠点同样属于旧屏幕坐标系；不迁移的话下一次落地会把右侧误认成左半屏走过去。
+        if (carriedHome != null && oldBounds != null && oldWindow != null) {
+            val home = OverlayGeometry.remapPosition(carriedHome, oldBounds, oldWindow, windowBounds, OverlaySize(petW, petH), dp(4))
+            bp.setPetHome(home.x, home.y)
+        }
         updatePet(status, text, event, progress)
     }
 
@@ -672,6 +704,7 @@ class BridgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             x = 0
             y = 0
         }
@@ -994,6 +1027,7 @@ class BridgeOverlayManager(
         petView = null
         petBubble = null
         petVisualSize = null
+        petWindowBounds = null
         pendingPetBounds = null
         petTouchActive = false
     }
@@ -1028,13 +1062,15 @@ class BridgeOverlayManager(
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            val dm = ctx.resources.displayMetrics
-            x = dm.widthPixels / 2 - size / 2
-            y = dm.heightPixels - size - dp(64)
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            val screen = ScreenMetricsReader.readWindowSize(ctx)
+            x = screen.width / 2 - size / 2
+            y = screen.height - size - dp(64)
         }
         if (windows.add(tv, trashParams ?: return)) {
             trashView = tv
@@ -1259,10 +1295,8 @@ class BridgeOverlayManager(
         }
     }
 
-    private fun screenSize(): OverlaySize {
-        val dm = context.resources.displayMetrics
-        return OverlaySize(dm.widthPixels, dm.heightPixels)
-    }
+    /** 所有宠物/气泡/拖拽/坠落/轮廓夹紧共用的旋转感知可用区快照。 */
+    private fun screenSize(): OverlaySize = ScreenMetricsReader.readWindowSize(context)
 
     /** 设置页重置位置后递增序号；下一轮状态更新把当前存活窗口搬回默认点（不改样式/开关）。 */
     private fun applyPendingPositionReset() {

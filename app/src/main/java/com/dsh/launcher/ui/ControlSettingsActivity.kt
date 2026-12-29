@@ -16,6 +16,8 @@ import com.dsh.launcher.control.ControlApprovals
 import com.dsh.launcher.control.ControlEvents
 import com.dsh.launcher.control.ControlPrefs
 import com.dsh.launcher.control.DeviceControlService
+import com.dsh.launcher.control.ShizukuGateway
+import com.dsh.launcher.control.ShizukuPhase
 import com.dsh.launcher.ui.miuix.components.ControlSettingsScreen
 import com.dsh.launcher.ui.miuix.components.ControlSettingsUiState
 import com.dsh.launcher.ui.miuix.components.setMiuixContent
@@ -25,6 +27,8 @@ import kotlin.concurrent.thread
 class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermissionResultListener {
     private var ui by mutableStateOf(ControlSettingsUiState())
     private val handler = Handler(Looper.getMainLooper())
+    private var shizukuAwaiting = false
+    private var shizukuProbing = false
     private val refreshEvents = object : ControlEvents.Listener { override fun onControlChanged() { refresh() } }
     private val ticker = object : Runnable { override fun run() { refresh(); handler.postDelayed(this, 1000) } }
 
@@ -35,18 +39,67 @@ class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermission
             ControlSettingsScreen(ui, { finish() }, ::toggleEnabled, ::openAccessibility, ::toggleRoot, ::requestShizuku, ::revokeAll)
         }
     }
-    override fun onResume() { super.onResume(); ControlEvents.listener = refreshEvents; handler.post(ticker); refresh() }
+    override fun onResume() {
+        super.onResume()
+        // 回到页面或从管理器手动改权限后强制重新验证一次；已成功状态不允许 ticker 周期重复执行特权命令。
+        if (ControlPrefs.allowShizuku(this) && !ControlPrefs.shizukuRevoked(this)) ShizukuGateway.clearVerification()
+        ControlEvents.listener = refreshEvents; handler.removeCallbacks(ticker); handler.post(ticker); refresh()
+    }
     override fun onPause() { handler.removeCallbacks(ticker); if (ControlEvents.listener === refreshEvents) ControlEvents.listener = null; super.onPause() }
     override fun onDestroy() { runCatching { Shizuku.removeRequestPermissionResultListener(this) }; super.onDestroy() }
 
     private fun refresh() {
         val enabled = DeviceControlService.running
         val grants = DeviceControlService.sessions.flatMap { DeviceControlService.grantsFor(it) }.distinct().sorted()
+        val snap = ShizukuGateway.snapshot()
+        var allowed = ControlPrefs.allowShizuku(this)
+        val revoked = ControlPrefs.shizukuRevoked(this)
+        if (!snap.binderAlive || snap.preV11) {
+            shizukuAwaiting = false
+            if (!snap.binderAlive) ShizukuGateway.clearVerification()
+        }
+        // 只有服务明确回答“未授权”才清应用内启用；checkSelfPermission 的 true 缓存不能当作当前权限的充分证据。
+        if (allowed && snap.binderAlive && !snap.preV11 && !snap.cachedGranted) {
+            ControlPrefs.setAllowShizuku(this, false); allowed = false; ShizukuGateway.clearVerification()
+        }
+        // 本应用发起请求后若系统弹窗回调丢失，轻量轮询发现已授权可兜底启用；显式应用内撤销永不自动恢复。
+        if (!allowed && !revoked && shizukuAwaiting && snap.binderAlive && !snap.preV11 && snap.cachedGranted) {
+            ControlPrefs.enableShizuku(this); allowed = true; shizukuAwaiting = false; ShizukuGateway.clearVerification()
+        }
+        val model = com.dsh.launcher.control.ShizukuControlPolicy.evaluate(
+            binderAlive = snap.binderAlive, preV11 = snap.preV11, cachedGranted = snap.cachedGranted,
+            appAllowed = allowed, appRevoked = revoked, awaitingResult = shizukuAwaiting, probing = shizukuProbing,
+            verified = ShizukuGateway.verified, probeError = ShizukuGateway.probeError,
+        )
+        val report = if (model.phase == ShizukuPhase.VERIFY_FAILED) model.error else null
+        val cleanNotice = if (ui.notice?.startsWith("Shizuku/SUI 已授权并验证") == true && model.phase != ShizukuPhase.READY) null else ui.notice
         ui = ui.copy(
             enabled = enabled, accessibility = ControlAccessibility.available(), rootAllowed = ControlPrefs.allowRoot(this),
-            rootAuthorized = enabled && DeviceControlService.rootAllowed(this), shizukuAllowed = ControlPrefs.allowShizuku(this),
-            shizukuReady = enabled && DeviceControlService.shizukuReady(this), pending = ControlApprovals.count(), authorizedGrants = grants,
+            rootAuthorized = enabled && DeviceControlService.rootAllowed(this), shizukuAllowed = allowed,
+            shizukuReady = enabled && model.phase == ShizukuPhase.READY, shizuku = model, pending = ControlApprovals.count(), authorizedGrants = grants,
+            notice = cleanNotice, error = report ?: ui.error?.takeUnless { it.startsWith("Shizuku/SUI 特权探测失败") },
         )
+        if (allowed && GatewayNeedsProbe()) launchProbe()
+    }
+
+    private fun GatewayNeedsProbe(): Boolean = ShizukuGateway.needsProbe(ControlPrefs.allowShizuku(this) && !ControlPrefs.shizukuRevoked(this), 5_000L)
+
+    /** 后台只读探测 id -u；结果回主线程发布，离开页面/销毁后的迟到结果丢弃。 */
+    private fun launchProbe() {
+        if (shizukuProbing) return
+        shizukuProbing = true
+        ui = ui.copy(shizuku = ui.shizuku.copy(phase = ShizukuPhase.VERIFYING, status = "系统已授权，正在验证 shell uid 特权…", button = "正在验证…", action = com.dsh.launcher.control.ShizukuAction.NONE))
+        thread(name = "shizuku-probe") {
+            val result = runCatching { ShizukuGateway.probe() }.getOrElse { ShizukuGateway.ProbeResult(false, null, it.message ?: it.javaClass.simpleName) }
+            runOnUiThread {
+                shizukuProbing = false
+                if (result.stale) { refresh(); return@runOnUiThread }
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (result.ok) ui = ui.copy(notice = "Shizuku/SUI 已授权并验证：可通过 shell uid 执行特权操作。", error = null)
+                else ui = ui.copy(error = "Shizuku/SUI 特权探测失败：" + (result.detail ?: "未知错误"), notice = null)
+                refresh()
+            }
+        }
     }
     private fun toggleEnabled() {
         if (DeviceControlService.running) {
@@ -68,18 +121,46 @@ class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermission
         }
     }
     private fun requestShizuku() {
-        if (ControlPrefs.allowShizuku(this)) { ControlPrefs.setAllowShizuku(this, false); ui = ui.copy(notice = "已撤销应用内 Shizuku/SUI 后端许可；系统授权可在对应管理器中撤销。", error = null); refresh(); return }
-        val ping = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-        if (!ping) { ui = ui.copy(error = "未检测到 Shizuku/SUI 服务。请安装并启动 Shizuku 或 SUI 后再试；应用不会自动安装第三方管理器。", notice = null); return }
-        val granted = runCatching { Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
-        if (granted) { ControlPrefs.setAllowShizuku(this, true); ui = ui.copy(notice = "Shizuku/SUI 已授权，可提供 shell uid 的特权操作。", error = null); refresh(); return }
-        runCatching { Shizuku.requestPermission(REQUEST_SHIZUKU) }.onFailure { ui = ui.copy(error = "请求 Shizuku 授权失败：" + (it.message ?: it.javaClass.simpleName)) }
+        if (shizukuProbing) return
+        val snap = ShizukuGateway.snapshot()
+        if (!snap.binderAlive) { ui = ui.copy(error = "未检测到 Shizuku/SUI 服务。请安装并启动 Shizuku 或 SUI 后再试；应用不会自动安装第三方管理器。", notice = null); refresh(); return }
+        if (snap.preV11) { ui = ui.copy(error = "当前 Shizuku 版本过旧（v11 以前不受支持），请更新管理器。", notice = null); refresh(); return }
+        val allowed = ControlPrefs.allowShizuku(this)
+        if (allowed) {
+            val needsReverify = !snap.cachedGranted || ShizukuGateway.verified == false
+            if (needsReverify) {
+                // 缓存可能仍为 GRANTED 但实际执行已失败：强制重新走管理器请求确认，不把旧缓存当成功。
+                ControlPrefs.setAllowShizuku(this, false); ShizukuGateway.clearVerification(); shizukuAwaiting = true
+                ui = ui.copy(notice = "正在向 Shizuku/SUI 重新确认授权并验证实际特权…", error = null); refresh(); sendPermissionRequest(); return
+            }
+            // 只有已验证可用的后端再次点击才是用户明确的应用内撤销。
+            ControlPrefs.revokeShizuku(this); shizukuAwaiting = false; ShizukuGateway.clearVerification()
+            ui = ui.copy(notice = "已撤销应用内 Shizuku/SUI 后端许可；系统授权可在对应管理器中撤销，应用不会自动恢复。", error = null); refresh(); return
+        }
+        if (snap.cachedGranted) {
+            // 系统/管理器已授权：这是启用并实际验证，不是只改布尔值伪报成功。
+            ControlPrefs.enableShizuku(this); shizukuAwaiting = false; ShizukuGateway.clearVerification()
+            ui = ui.copy(notice = "系统已授权，正在启用并验证 shell uid 特权…", error = null); refresh(); return
+        }
+        shizukuAwaiting = true; ShizukuGateway.clearVerification()
+        ui = ui.copy(notice = "已向 Shizuku/SUI 请求系统授权，请在管理器的弹窗中选择…", error = null); refresh(); sendPermissionRequest()
+    }
+    private fun sendPermissionRequest() {
+        ShizukuGateway.requestPermission(REQUEST_SHIZUKU).onFailure {
+            shizukuAwaiting = false; ControlPrefs.setAllowShizuku(this, false); ShizukuGateway.clearVerification()
+            ui = ui.copy(error = "请求 Shizuku/SUI 授权失败：" + (it.message ?: it.javaClass.simpleName), notice = null); refresh()
+        }
     }
     override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
         if (requestCode != REQUEST_SHIZUKU) return
-        if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) { ControlPrefs.setAllowShizuku(this, true); ui = ui.copy(notice = "Shizuku/SUI 已授权；本版通过 binder API 检测 shell uid，可用性以实际探测为准。", error = null) }
-        else ui = ui.copy(error = "Shizuku/SUI 授权被拒绝。", notice = null)
-        refresh()
+        shizukuAwaiting = false
+        if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            ControlPrefs.enableShizuku(this); ShizukuGateway.clearVerification()
+            ui = ui.copy(notice = "系统授权已返回，正在验证 shell uid 特权…", error = null); refresh()
+        } else {
+            ControlPrefs.setAllowShizuku(this, false); ShizukuGateway.clearVerification()
+            ui = ui.copy(error = "Shizuku/SUI 授权被拒绝；可再次点击请求，或先在管理器中允许本应用。", notice = null); refresh()
+        }
     }
     private fun revokeAll() { DeviceControlService.revokeAll(); ui = ui.copy(notice = "已撤销全部会话应用授权并拒绝所有待确认请求。", error = null); refresh() }
     companion object { private const val REQUEST_SHIZUKU = 4401 }

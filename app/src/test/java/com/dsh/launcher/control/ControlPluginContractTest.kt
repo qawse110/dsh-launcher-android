@@ -45,4 +45,20 @@ class ControlPluginContractTest {
         assertTrue(manifest.contains("android:name=\".control.ControlApprovalActivity\""))
         assertFalse(ControlPrefs::class.java.declaredMethods.any { it.name.startsWith("set") && it.name.contains("Token") })
     }
+
+    @Test fun manifestDeclaresOfficialShizukuSuiProviderForBinderAndPermissionCallbacks() {
+        val manifest = projectFile("src/main/AndroidManifest.xml").readText()
+        // Provider name is inside its opening tag; locate the nearest preceding <provider and extract the element.
+        val open = manifest.lastIndexOf("<provider", manifest.indexOf("rikka.shizuku.ShizukuProvider"))
+        assertTrue("ShizukuProvider missing", open >= 0)
+        val block = manifest.substring(open).substringBefore("/>")
+        assertTrue(block.contains("android:name=\"rikka.shizuku.ShizukuProvider\""))
+        assertTrue(block.contains("android:authorities=\"\${applicationId}.shizuku\""))
+        assertTrue(block.contains("android:multiprocess=\"false\""))
+        assertTrue(block.contains("android:enabled=\"true\""))
+        assertTrue(block.contains("android:exported=\"true\""))
+        assertTrue(block.contains("android:permission=\"android.permission.INTERACT_ACROSS_USERS_FULL\""))
+        val main = projectFile("src/main/java/com/dsh/launcher/control/ShizukuGateway.kt").readText()
+        assertFalse(main.contains("disableAutomaticSuiInitialization"))
+    }
 }

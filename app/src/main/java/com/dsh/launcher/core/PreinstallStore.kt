@@ -27,6 +27,16 @@ object PreinstallStore {
         setPending(ctx, failed)
     }
 
+    /** 插件页后续手动安装成功：移出待重试项并更新最近报告为已安装；不改 notice_pending，不触发下次自动安装。 */
+    fun markInstalled(ctx: Context, packageName: String) {
+        if (PreinstallCatalog.find(packageName) == null) return
+        val p = prefs(ctx)
+        val pending = pending(ctx).filterNot { it == packageName }
+        val results = PreinstallCodec.withInstalled(peekReport(ctx), packageName)
+        p.edit().putString(KEY_PENDING, PreinstallCodec.encodeIds(pending))
+            .putString(KEY_RESULTS, PreinstallCodec.encodeResults(results)).commit()
+    }
+
     /** 「稍后」= 明确放弃本轮失败项，不再在后续更新中意外自动重试。 */
     fun dismissFailed(ctx: Context) {
         prefs(ctx).edit().putString(KEY_PENDING, "").commit()

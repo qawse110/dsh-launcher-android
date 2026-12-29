@@ -33,6 +33,7 @@ internal fun MiuixPluginManagerScreen(
     onCheckUpdates: () -> Unit,
     onUpdatePlugin: (String) -> Unit,
     onUpdateAll: () -> Unit,
+    onInstallCatalog: (String) -> Unit,
     onBootstrap: () -> Unit,
     onReset: () -> Unit,
     onRewire: () -> Unit,
@@ -102,11 +103,28 @@ internal fun MiuixPluginManagerScreen(
                         item { ExtrasUpdateCard(state, onCheckUpdates, onUpdateAll, onRestart) }
                     }
                     if (state.extras.isEmpty()) {
-                        item { StatusLine("还没有在线扩展。可以从下方安装，或在首次安装时选择预装插件。", modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)) }
+                        item { StatusLine("还没有在线扩展。可在下方「可选预装插件」或仓库入口安装；首次安装时跳过的项目也不会丢失。", modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)) }
                     } else {
                         items(state.extras, key = { it.id }) { row ->
                             PluginCard(row, enabled = !state.busy, onUpdate = { onUpdatePlugin(row.id) }) { onUninstall(row.id) }
                         }
+                    }
+                    item { SectionTitle("可选预装插件 · 未安装 ${state.catalogAvailable.size} 个") }
+                    if (state.catalogAvailable.isEmpty()) {
+                        item { StatusLine("全部可选预装插件均已安装；可在上方检查更新或卸载。", modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)) }
+                    } else {
+                        items(state.catalogAvailable, key = { "catalog:" + it.id }) { row ->
+                            PluginCard(row, enabled = !state.busy) { onInstallCatalog(row.id) }
+                        }
+                    }
+                    state.catalogNotice?.let { notice ->
+                        item {
+                            val good = notice.startsWith("已安装") || notice.contains("已存在")
+                            Text(notice, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MiuixTheme.textStyles.footnote1, lineHeight = 19.sp, color = if (good) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+                        }
+                    }
+                    if (state.restartNeeded && state.extras.isEmpty()) {
+                        item { Box(Modifier.padding(horizontal = 12.dp)) { SecondaryButton("重启 DSH 以加载新安装的扩展", onRestart, Modifier.fillMaxWidth(), enabled = !state.busy) } }
                     }
                     item { SectionTitle("安装在线扩展") }
                     item { InstallRepoCard(repoInput, state.busy, onRepoChange, onInstallRepo) }
@@ -184,7 +202,7 @@ private fun PluginCard(row: PluginRowUi, enabled: Boolean = true, onUpdate: (() 
                 Text(row.title, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
                 if (row.description.isNotBlank()) Text(row.description, modifier = Modifier.padding(top = 4.dp), style = MiuixTheme.textStyles.footnote2, lineHeight = 17.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Row(Modifier.padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(row.status, if (row.action == PluginRowAction.UNINSTALL || row.action == PluginRowAction.NONE) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+                    StatusPill(row.status, if (row.action == PluginRowAction.UNINSTALL || row.action == PluginRowAction.NONE || row.action == PluginRowAction.INSTALL) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
                     if (row.version.isNotBlank()) { Spacer(Modifier.width(8.dp)); Text(row.version, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantActions) }
                 }
                 when (val u = row.update) {
@@ -206,7 +224,7 @@ private fun PluginCard(row: PluginRowUi, enabled: Boolean = true, onUpdate: (() 
                         TextButton("更新", onClick = onUpdate, enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
                     }
                     if (row.action != PluginRowAction.NONE) {
-                        val label = when (row.action) { PluginRowAction.REPAIR -> "修复"; PluginRowAction.WIRE -> "装配"; PluginRowAction.UNINSTALL -> "卸载"; else -> "" }
+                        val label = when (row.action) { PluginRowAction.REPAIR -> "修复"; PluginRowAction.WIRE -> "装配"; PluginRowAction.UNINSTALL -> "卸载"; PluginRowAction.INSTALL -> "安装"; else -> "" }
                         TextButton(label, onClick = onAction, enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
                     }
                 }

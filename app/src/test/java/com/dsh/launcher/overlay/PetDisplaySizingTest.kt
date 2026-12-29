@@ -33,14 +33,17 @@ class PetDisplaySizingTest {
         assertEquals(67, PetDisplaySizing.scaledVisibleHeightDp(40, tablet))
     }
 
-    @Test fun `横屏按高度收紧而不是被裁掉`() {
+    @Test fun `横屏保持与竖屏相同档位尺寸且不超高度上限`() {
         val portrait = screen(1080, 2280, 3f)
         val landscape = screen(2280, 1080, 3f)
-        val portraitHeight = PetDisplaySizing.scaledVisibleHeightDp(76, portrait)
-        val landscapeHeight = PetDisplaySizing.scaledVisibleHeightDp(76, landscape)
-        assertTrue(landscapeHeight < portraitHeight)
-        assertTrue(landscapeHeight <= PetDisplaySizing.maxHeightDp(landscape))
-        assertEquals(38, landscapeHeight)
+        assertEquals(PetDisplaySizing.scale(portrait), PetDisplaySizing.scale(landscape), 0.001f)
+        for (size in listOf("small", "medium", "large")) {
+            val portraitHeight = PetDisplaySizing.scaledVisibleHeightDp(size, portrait)
+            val landscapeHeight = PetDisplaySizing.scaledVisibleHeightDp(size, landscape)
+            assertEquals("横屏不再因方向缩小 " + size, portraitHeight, landscapeHeight)
+            assertTrue(landscapeHeight <= PetDisplaySizing.maxHeightDp(landscape))
+        }
+        assertEquals(76, PetDisplaySizing.scaledVisibleHeightDp("large", landscape))
     }
 
     @Test fun `极小屏不会产生零尺寸`() {

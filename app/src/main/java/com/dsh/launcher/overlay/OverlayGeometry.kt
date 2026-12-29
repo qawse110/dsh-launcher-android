@@ -1,5 +1,7 @@
 package com.dsh.launcher.overlay
 
+import kotlin.math.roundToInt
+
 /**
  * 悬浮窗定位、气泡摆放与抛掷速度的纯 Kotlin 规则。
  *
@@ -29,6 +31,32 @@ object OverlayGeometry {
         val maxX = (screen.width - window.width - safeMargin).coerceAtLeast(safeMargin)
         val maxY = (screen.height - window.height - safeMargin).coerceAtLeast(safeMargin)
         return OverlayPoint(point.x.coerceIn(safeMargin, maxX), point.y.coerceIn(safeMargin, maxY))
+    }
+
+    /**
+     * 旋转/分屏后把旧窗口位置映射到新内容区：按旧窗口可移动范围归一化，四角与贴边关系保持，
+     * 再用新窗口尺寸与边距夹紧。旧尺寸无效时退化为当前点的常规夹紧，绝不负坐标或越界。
+     */
+    fun remapPosition(
+        point: OverlayPoint,
+        oldScreen: OverlaySize,
+        oldWindow: OverlaySize,
+        newScreen: OverlaySize,
+        newWindow: OverlaySize,
+        margin: Int = 0,
+    ): OverlayPoint {
+        val safe = margin.coerceAtLeast(0)
+        val oldMaxX = oldScreen.width - oldWindow.width - safe
+        val oldMaxY = oldScreen.height - oldWindow.height - safe
+        val oldRangeX = (oldMaxX - safe).toFloat()
+        val oldRangeY = (oldMaxY - safe).toFloat()
+        val fx = if (oldScreen.width > 0 && oldRangeX > 0f) ((point.x - safe) / oldRangeX).coerceIn(0f, 1f) else 0f
+        val fy = if (oldScreen.height > 0 && oldRangeY > 0f) ((point.y - safe) / oldRangeY).coerceIn(0f, 1f) else 0f
+        val newMaxX = (newScreen.width - newWindow.width - safe).coerceAtLeast(safe)
+        val newMaxY = (newScreen.height - newWindow.height - safe).coerceAtLeast(safe)
+        val x = (safe + fx * (newMaxX - safe)).roundToInt()
+        val y = (safe + fy * (newMaxY - safe)).roundToInt()
+        return clampToScreen(OverlayPoint(x, y), newWindow, newScreen, safe)
     }
 
     /** 横向吸附到更近的一侧，保留（夹紧后的）纵向位置。距离相等时留在左侧。 */

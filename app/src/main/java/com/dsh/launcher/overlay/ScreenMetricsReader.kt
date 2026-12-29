@@ -13,6 +13,17 @@ import android.view.WindowManager
  */
 object ScreenMetricsReader {
 
+    /**
+     * 悬浮窗几何统一使用的旋转感知物理屏幕尺寸。
+     * 桌宠/气泡/状态条窗口启用 FLAG_LAYOUT_IN_SCREEN|FLAG_LAYOUT_NO_LIMITS 并允许短边切口，
+     * 因此坐标可以到达左右/上下物理边缘；resources.displayMetrics 的 app 可用区会排除系统栏（横屏右栏 252px），
+     * 只适合内容宽度限制，不再用于位置、拖动或夹紧。
+     */
+    fun readWindowSize(context: Context): OverlaySize {
+        val real = read(context)
+        return OverlaySize(real.widthPx, real.heightPx)
+    }
+
     fun read(context: Context): ScreenMetrics {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         val dm = DisplayMetrics()

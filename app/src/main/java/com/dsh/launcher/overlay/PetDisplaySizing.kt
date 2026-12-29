@@ -19,8 +19,9 @@ data class ScreenMetrics(val widthPx: Int, val heightPx: Int, val density: Float
  * - 平板/大屏低密度机（1600×2560 @2x）桌宠小得看不清；
  * - 横屏或分屏后高度只剩一半，桌宠却仍是竖屏尺寸，被裁掉或糊满。
  *
- * 这里按「短边 dp」与「高度 dp」双约束相对参考机（360dp 宽 / 760dp 高）等比缩放，
- * 再用屏幕高度占比封顶，保证任意分辨率下视觉占比接近且三档大小仍严格有序。
+ * 这里按「短边 dp」与「长边 dp」双约束相对参考机（360dp 宽 / 760dp 高）等比缩放，
+ * 再用屏幕高度占比封顶。长边不随旋转方向改变，因此同一设备的竖屏/横屏保持相同档位尺寸；
+ * 只有分屏/小窗真的矮到无法容纳时才由高度占比上限收紧。三档大小始终严格有序。
  */
 object PetDisplaySizing {
 
@@ -46,8 +47,9 @@ object PetDisplaySizing {
     /** 相对参考机型的等比缩放系数：宽、高两个方向取更紧的一侧。 */
     fun scale(screen: ScreenMetrics): Float {
         val byWidth = screen.shortSideDp / REFERENCE_SHORT_DP
-        val byHeight = screen.heightDp / REFERENCE_HEIGHT_DP
-        return minOf(byWidth, byHeight).coerceIn(MIN_SCALE, MAX_SCALE)
+        val longSideDp = maxOf(screen.widthPx, screen.heightPx).coerceAtLeast(1) / screen.density.coerceAtLeast(0.1f)
+        val byLongSide = longSideDp / REFERENCE_HEIGHT_DP
+        return minOf(byWidth, byLongSide).coerceIn(MIN_SCALE, MAX_SCALE)
     }
 
     /** 屏幕高度换算出的桌宠高度上限（dp）。 */

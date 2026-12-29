@@ -34,6 +34,15 @@
         android:theme="@style/Theme.DshLauncher"
         android:usesCleartextTraffic="true">
 
+        <!-- 官方 Shizuku API 必需入口：接收 binder，并在 v12.1+ 自动初始化 SUI。权限与其他属性按 RikkaApps/Shizuku-API README。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

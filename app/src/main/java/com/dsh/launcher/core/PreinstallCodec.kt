@@ -41,6 +41,15 @@ object PreinstallCodec {
     fun failedIds(results: Iterable<PreinstallResult>): List<String> =
         normalizeIds(results.filter { it.status == PreinstallStatus.FAILED }.map { it.packageName })
 
+    /** 后续在插件页手动安装成功时，把最近报告对账为 INSTALLED；未知目录项不变，输出仍按目录顺序。 */
+    fun withInstalled(results: Iterable<PreinstallResult>, packageName: String): List<PreinstallResult> {
+        if (PreinstallCatalog.find(packageName) == null) return decodeResults(encodeResults(results))
+        val byName = LinkedHashMap<String, PreinstallResult>()
+        for (r in results) if (PreinstallCatalog.find(r.packageName) != null) byName[r.packageName] = r
+        byName[packageName] = PreinstallResult(packageName, PreinstallStatus.INSTALLED)
+        return normalizeIds(byName.keys).mapNotNull { byName[it] }
+    }
+
     fun decodeResults(raw: String?): List<PreinstallResult> {
         if (raw.isNullOrBlank()) return emptyList()
         val statuses = PreinstallStatus.entries.associateBy { it.wire }

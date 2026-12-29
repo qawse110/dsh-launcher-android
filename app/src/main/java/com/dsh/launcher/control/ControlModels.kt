@@ -18,6 +18,10 @@ object ControlPrefs {
     fun setAllowRoot(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("allow_root", v).apply() }
     fun allowShizuku(ctx: Context) = sp(ctx).getBoolean("allow_shizuku", false)
     fun setAllowShizuku(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("allow_shizuku", v).apply() }
+    /** 仅用户明确点击应用内撤销时置位；防止 onResume/后台探测把系统仍授予的权限自动重新启用。 */
+    fun shizukuRevoked(ctx: Context) = sp(ctx).getBoolean("shizuku_revoked", false)
+    fun enableShizuku(ctx: Context) { sp(ctx).edit().putBoolean("allow_shizuku", true).putBoolean("shizuku_revoked", false).apply() }
+    fun revokeShizuku(ctx: Context) { sp(ctx).edit().putBoolean("allow_shizuku", false).putBoolean("shizuku_revoked", true).apply() }
 }
 
 class ControlError(val code: String, override val message: String) : Exception(message) {

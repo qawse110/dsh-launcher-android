@@ -118,6 +118,12 @@ object PreinstallCatalog {
 
     fun find(packageName: String): PreinstallPlugin? = byName[packageName]
 
+    /** 当前 profile 尚不存在的可选目录项（按目录顺序）；仅按实时安装状态，不受首装跳过/失败历史限制。 */
+    fun missingFrom(installedNames: Iterable<String>): List<PreinstallPlugin> {
+        val installed = installedNames.toSet()
+        return plugins.filter { it.packageName !in installed }
+    }
+
     /** 只保留目录中存在的 id，按清单顺序去重，不信任预持久化内容。 */
     fun normalize(ids: Iterable<String>): List<String> {
         val wanted = ids.toSet()

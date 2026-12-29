@@ -79,6 +79,7 @@ class PluginManagerActivity : AppCompatActivity() {
     @Volatile
     private var updateGeneration = 0
     private var pendingUpdateTargets: List<PluginUpdateLogic.DependencySource> = emptyList()
+    private var pendingCatalogId: String? = null
 
     /** 内置源可用性缓存（key=apkVer:id）。tar -tzf 要解压 30MB tgz，重活只许在后台跑且须缓存。 */
     private val srcAvailCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -111,6 +112,7 @@ class PluginManagerActivity : AppCompatActivity() {
                 onCheckUpdates = { onCheckUpdates() },
                 onUpdatePlugin = { id -> requestUpdate(id) },
                 onUpdateAll = { requestUpdateAll() },
+                onInstallCatalog = { id -> requestInstallCatalog(id) },
                 onBootstrap = { bootstrapNow() },
                 onReset = { resetBuiltins() },
                 onRewire = { rewireBuiltins() },
@@ -249,9 +251,14 @@ class PluginManagerActivity : AppCompatActivity() {
             }
             PluginRowUi(info.id, PluginDisplay.title(info.name), info.desc, info.version, "已装配", PluginRowAction.UNINSTALL, update = initial)
         }
+        // 可选预装目录只按当前依赖实时判断：首装跳过/失败或后来卸载的项都重新可安装。
+        val catalogRows = PreinstallCatalog.missingFrom(dependencies.keys).map { item ->
+            val target = if (item.source == PreinstallSource.GITHUB) "GitHub · " + (item.githubRepo ?: "") + " 默认分支最新提交（安装时解析）" else "npm · " + item.packageName + "@latest（安装时解析）"
+            PluginRowUi(item.packageName, item.title, item.summary + "\n" + target, "未安装", "可选", PluginRowAction.INSTALL)
+        }
         ui = ui.copy(
             ready = true, loading = false, bundledCount = bundled.size, extraCount = extras.size,
-            builtins = rows, presetOk = presetOk, extras = extraRows,
+            builtins = rows, presetOk = presetOk, extras = extraRows, catalogAvailable = catalogRows,
             issues = issues.map { (id, why) -> PluginDisplay.title(id) + "：" + why },
             updatesChecking = sources.values.any { it.isNpm || it.isGithub },
         )
@@ -349,6 +356,65 @@ class PluginManagerActivity : AppCompatActivity() {
         ))
     }
 
+    private fun requestInstallCatalog(id: String) {
+        if (!guardBusy()) return
+        val item = PreinstallCatalog.find(id) ?: return
+        if (readDependencies().containsKey(item.packageName)) {
+            toast(item.title + " 已安装，无需重复安装")
+            refreshList()
+            return
+        }
+        pendingCatalogId = item.packageName
+        ui = ui.copy(dialog = PluginConfirmUi(
+            PluginConfirmKind.INSTALL_CATALOG, "安装 " + item.title + "？",
+            "将重新解析并直接安装最新版本/默认分支最新 GitHub 提交；仅本次操作放开 pnpm 默认发布冷却期，可安装刚发布的版本。依赖构建脚本审批、可信度/异常来源与 DSH 兼容检查仍然生效，不修改全局配置，因此安装仍可能被保护拦截。\n安装完成后需重启 DSH 才能加载新插件。继续？", "安装",
+        ))
+    }
+
+    /** 后续在插件页安装首装未选的可选目录项，复用 PreinstallManager 的最新版解析与保护边界。 */
+    private fun executeCatalogInstall(id: String) {
+        if (!guardBusy()) return
+        val item = PreinstallCatalog.find(id) ?: return
+        pendingCatalogId = null
+        val wasUp = ui.serviceUp
+        setBusy(true)
+        ui = ui.copy(catalogNotice = null)
+        thread(name = "plugin-catalog-install") {
+            var status = PreinstallStatus.FAILED
+            var failure: String? = null
+            try {
+                appendLog(">> 插件页安装可选预装项：" + item.title + "（仅放开 pnpm 发布冷却期，其余保护保持）")
+                ensureHarnessTools()
+                val result = PreinstallManager.installCatalogNow(this, nodeDir, baseEnv(), item.packageName, onLog = { appendLog(it) }, onState = { appendLog("   $it") })
+                status = result.status
+                if (status != PreinstallStatus.FAILED) {
+                    runCatching { PreinstallStore.markInstalled(this, item.packageName) }
+                        .onFailure { appendLog("WARN 预装历史对账失败：" + (it.message ?: it.javaClass.simpleName)) }
+                    val actual = runCatching { readInstalledPlugin(item.packageName)?.version }.getOrNull()
+                    if (!actual.isNullOrBlank()) appendLog("   实际清单版本：$actual")
+                }
+            } catch (t: Throwable) {
+                failure = (t.message ?: t.javaClass.simpleName).take(180)
+                appendLog("FAIL [catalog] " + item.title + " 安装异常：" + failure)
+            }
+            val installed = status == PreinstallStatus.INSTALLED
+            val already = status == PreinstallStatus.ALREADY_PRESENT
+            val ok = installed || already
+            val notice = when {
+                installed && wasUp -> "已安装 " + item.title + "，重启 DSH 后生效"
+                installed -> "已安装 " + item.title + "，启动 DSH 后加载"
+                already -> item.title + " 已存在，无需重复安装"
+                else -> "安装失败：" + item.title + " 保持未安装" + (failure?.let { "（" + it + "）" } ?: "，详见日志/确认网络与保护提示")
+            }
+            appendLog((if (ok) "OK [catalog] " else "FAIL [catalog] ") + notice)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) ui = ui.copy(catalogNotice = notice, restartNeeded = ui.restartNeeded || (installed && wasUp))
+            }
+            setBusy(false)
+            if (ok) runCatching { reconcileWeaveCompanion() }
+            refreshListSafe()
+        }
+    }
     private fun executeUpdates(targets: List<PluginUpdateLogic.DependencySource>) {
         if (!guardBusy() || targets.isEmpty()) return
         val wasUp = ui.serviceUp
@@ -707,6 +773,7 @@ class PluginManagerActivity : AppCompatActivity() {
             PluginConfirmKind.REWIRE -> executeRewireBuiltins()
             PluginConfirmKind.RESET -> executeResetBuiltins()
             PluginConfirmKind.UPDATE_ONE, PluginConfirmKind.UPDATE_ALL -> executeUpdates(pendingUpdateTargets)
+            PluginConfirmKind.INSTALL_CATALOG -> pendingCatalogId?.let { executeCatalogInstall(it) }
         }
     }
 
@@ -919,7 +986,7 @@ class PluginManagerActivity : AppCompatActivity() {
 }
 
 /** 插件行动作，由 Activity 映射回原有安装/修复实现。 */
-internal enum class PluginRowAction { NONE, REPAIR, WIRE, UNINSTALL }
+internal enum class PluginRowAction { NONE, REPAIR, WIRE, UNINSTALL, INSTALL }
 
 internal sealed interface PluginUpdateUi {
     data object None : PluginUpdateUi
@@ -950,6 +1017,8 @@ internal data class PluginManagerUiState(
     val builtins: List<PluginRowUi> = emptyList(),
     val presetOk: Boolean = false,
     val extras: List<PluginRowUi> = emptyList(),
+    val catalogAvailable: List<PluginRowUi> = emptyList(),
+    val catalogNotice: String? = null,
     val updatesChecking: Boolean = false,
     val updateNotice: String? = null,
     val restartNeeded: Boolean = false,
@@ -959,6 +1028,6 @@ internal data class PluginManagerUiState(
     val dialog: PluginConfirmUi? = null,
 )
 
-internal enum class PluginConfirmKind { REWIRE, RESET, UPDATE_ONE, UPDATE_ALL }
+internal enum class PluginConfirmKind { REWIRE, RESET, UPDATE_ONE, UPDATE_ALL, INSTALL_CATALOG }
 
 internal data class PluginConfirmUi(val kind: PluginConfirmKind, val title: String, val message: String, val confirmText: String)
