@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.32.0**（versionCode 329；正式发布：插件页可随时安装首装未选/失败/卸载的可选预装插件；Shizuku/SUI 授权入口与真实能力验证修复；Root 授权等待/重验改进；横屏桌宠几何候选修复仍待真机窗口复核）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.32.1**（versionCode 330；修复官方 v4.32.0 真机实测发现的 SUI 首次 id -u 探测4秒超时缺陷，保留 v4.32.0 的插件页后续安装、Shizuku/SUI/Root 改进与横屏桌宠几何候选）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -231,6 +231,12 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 
 
 
+## v4.32.1 SUI 首次实际探测超时修复（versionCode 330）
+
+- **真机实测发现的缺陷**：官方签名 v4.32.0（versionCode329，资产84,094,251字节 SHA-256 `5f8d86ced0027fa768ef613620106080266f6f27f41e00899f4061d0f9957d18`，正式证书 ed29…，由 v4.30.0 保留 UID10274/数据原地覆盖升级）在 803SH APatch+注入后的 Zygisk-SUI 实测：Root 点击后显示「已授权并验证」，强停重建进程后回控制页自动重新探测仍显示已验证。ShizukuProvider 日志 `Initialize Sui: true`；SUI 页面先显示服务在线尚未授权，点击后弹出原生全访问选择；用户选「仅限这一次 (Shell)」后状态转为「系统已授权 · 应用内后端尚未启用」，点击启用真实启动 uid=2000 shell app_process，但原4秒探测定时器在 SUI 冷启动完成前强杀进程，界面报「执行超时已终止」，随后重试仍反复超时。不是权限失败或伪造 Ready，而是探测等待过短。
+- **修复**：[ShizukuGateway.kt](app/src/main/java/com/dsh/launcher/control/ShizukuGateway.kt) 将实际只读 `id -u` 探测等待从4秒延长到45秒，仍保留超时强杀与脱敏错误；只在实际探测成功且缓存权限仍为真时 Ready，已成功验证的缓存有效期调为60秒，AI 特权执行失败仍清除验证并可立即重验；成功后的页面 ticker 仍不周期执行特权命令，失败重试保持限频。无需修改用户已授予的 SUI/Shizuku 系统权限，不改变每条 shell 原生确认。
+- **验证**：干净 JDK21 `./gradlew :app:clean :app:testDebugUnitTest :app:assembleDebug`：**54 个测试类 / 339 tests / 0 failures / 0 errors / 0 skipped**；本地 Debug APK **92,794,013 bytes**，SHA-256 `dfab4e59627aeffea8a3945a6ce3063a1a977e338f51a94aebbecfb86d0fb006`，versionCode330/4.32.1。正式发布资产/最终 Ready 真机复测见下方发布记录及后续回写。
+
 ## v4.32.0 插件后续安装、Shizuku/SUI 授权与 Root 改进、横屏桌宠几何候选（versionCode 329）
 
 - **问题与目标**：v4.31.0 及以前，首装页的 19 项可选在线预装插件如果被跳过、安装失败或后来卸载，只能由用户自行找仓库地址重新安装。v4.32.0 在「插件与扩展」页新增“可选预装插件 · 未安装 N 个”区：只按当前 profile 实际 `dependencies` 判断，不在依赖中的目录项按 PreinstallCatalog 原顺序显示，标题/摘要/来源明确，动作「安装」；已安装的仍在原在线扩展区检查更新/卸载。首装页补充提示“本次未选或安装失败的项目，之后可在「插件与扩展」页随时安装”。内置组件、路由预设、内置控制插件和 Magpie 不在此目录安装列表中。
@@ -242,6 +248,7 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 - **验证（2026-12-28）**：全量 JDK21 `./gradlew :app:clean :app:testDebugUnitTest :app:assembleDebug` **BUILD SUCCESSFUL**：**54 个测试类 / 339 tests / 0 failures / 0 errors / 0 skipped**；新增 `CatalogLaterInstallTest` 6 项（零依赖返回19项目录顺序、已装过滤与卸载重现；共享 planner 对 npm 注入最新版返回精确规格/白名单 registry、GitHub 返回固定完整 SHA；拒绝范围/latest/非法版本/错误 registry/错包/篡改目录/错误仓库/短提交；Store 成功仅把本次项改 INSTALLED、移出 pending、保留其它失败、不制造新 notice；未知 id 忽略）。新增 `ShizukuControlPolicyTest` 7 项（缺失服务/旧版不伪就绪、请求/等待/拒绝、外部授权未启用、显式应用内撤销不自动恢复、缓存 granted 但探测失败绝不 Ready、成功后 ticker 不重复探测、失败低频重试、binder 变化重新验证）与 provider manifest 契约断言；实际构建的 merged manifest/APK `aapt dump xmltree` 已核对 provider name=`rikka.shizuku.ShizukuProvider`、authorities=`com.dsh.launcher.shizuku`、enabled/exported=true、multiprocess=false、permission=`android.permission.INTERACT_ACROSS_USERS_FULL`。新增 `OverlayRotationGeometryTest` 5 项覆盖竖→横右下贴边保持、四角/归一化边关系、异常旧尺寸/超大新窗口安全夹紧与横→竖回移；既有 `OverlayGeometryTest` 30、`PetDisplaySizingTest` 7 及 v4.31 控制插件、Tailscale、预装/更新、FRP 等测试全部继续通过。默认包名 Debug APK **92,794,013 bytes**，SHA-256 `9f340314e4d18498177bc9be5df55bbb3697386eea0e4a7d97b9b9d3306ef94e`，versionCode 329 / versionName 4.32.0。
 - **验证边界**：本轮完成源码、纯逻辑/Store Robolectric 测试、全量构建与 APK，不提交/推送/发布。当前连接手机为官方签名 v4.30.0 非 debuggable，未覆盖安装调试包以保留数据；**插件页新 UI 的真机滚动手势、真实点选安装→在线获取最新版→重启 DSH 加载→卸载后重装→失败/保护拦截展示的完整在线链路尚未真机手测**。共享安装命令沿用 v4.30 已验证的原 runPending 路径，新增重构由 plan/Store 单测与编译覆盖；实际联网安装结果仍需安装 v4.32.0 后按上述流程确认，不能把本门禁当作真机安装成功。
 
+- **正式发布（v4.32.0，versionCode 329，已由 v4.32.1 修复发布取代 Latest）**：发布提交 `c2cebc5765892b20d577d8ebd9e85ca2141fc7e9`，附注标签 `v4.32.0`（tag 对象 `bed0ccb918013873a3bd4a486cfb2234863f88d7`）；[GitHub Release](https://github.com/qawse110/dsh-launcher-android/releases/tag/v4.32.0) 原发布时间2026-12-30T15:13:47Z，Release APK [52777488567](https://github.com/qawse110/dsh-launcher-android/actions/runs/52777488567)、CI [52777487259](https://github.com/qawse110/dsh-launcher-android/actions/runs/52777487259)、Build APK [52777487103](https://github.com/qawse110/dsh-launcher-android/actions/runs/52777487103) 全部成功。官方资产 `DshLauncher-v4.32.0.apk` **84,094,251字节**，SHA-256 `5f8d86ced0027fa768ef613620106080266f6f27f41e00899f4061d0f9957d18`（accessible公开资产完整重试下载独立哈希，与 API digest 一致）；aapt versionCode329/versionName4.32.0，apksigner v2 正式证书 CN=DshLauncher,O=dsh、SHA-256 ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3。该版真机发现上述 SUI 4秒超时，不移动其标签/资产；修复走 v4.32.1。
 ## v4.31.0 手机操控原生插件与 LAN Tailscale 通道（versionCode 328，开发中测试构建/未正式发布）
 
 新增内置、默认关闭的 `@dsh-external/dsh-android-control`，让模型通过专用 `phone_run_code`/`phone` 对象操控手机；不访问 npm，不随普通可选插件列表按需下载。插件说明与方法表见 [插件 README](app/src/main/assets/extra-plugins/dsh-android-control/README.md)。

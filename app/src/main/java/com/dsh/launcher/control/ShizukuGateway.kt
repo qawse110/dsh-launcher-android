@@ -80,7 +80,8 @@ object ShizukuGateway {
         val s = snapshot()
         if (!s.binderAlive) return record(false, null, "未检测到 Shizuku/SUI binder").also { clearBinder() }
         if (s.preV11) return record(false, null, "Shizuku v11 以前不支持")
-        val r = runRaw("id -u", 4_000)
+        // SUI/Shizuku 冷启动 app_process 可能明显超过数秒；实测 SUI 约4秒内未完成，过短会反复强杀导致永远无法验证。
+        val r = runRaw("id -u", 45_000)
         if (startGeneration != generation) return ProbeResult(false, null, "验证状态已刷新，忽略过期探测结果", stale = true)
         val text = r.text.trim()
         val uid = text.toIntOrNull()
@@ -128,7 +129,7 @@ object ShizukuGateway {
     /** AI 调用特权后端前同步确认；最多执行一次只读探测，拒绝/撤销时不会返回伪 ready。 */
     fun ready(ctx: Context, allowBlockingProbe: Boolean = true): Boolean {
         if (!ControlPrefs.allowShizuku(ctx) || ControlPrefs.shizukuRevoked(ctx)) return false
-        if (fresh(1_500L)) return true
+        if (fresh(60_000L)) return true
         val s = snapshot()
         if (!s.binderAlive || s.preV11 || !s.cachedGranted) return false
         if (!allowBlockingProbe) return false

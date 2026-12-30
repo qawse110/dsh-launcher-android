@@ -62,10 +62,10 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 插件页可随时安装可选预装插件：首装未选择、失败或卸载后的 19 项可选预装扩展不再只能靠引导页，插件页新增「可选预装插件 · 未安装」列表、原生确认与后台单项安装；npm 解析 registry latest、GitHub 解析默认分支完整 SHA，成功后刷新已安装列表、设置重启 DSH 提示并同步清理首装失败待重试项。仅放开 pnpm 发布冷却期，构建脚本审批、trustPolicy/blockExoticSubdeps 与 DSH 兼容检查保持
-          - Shizuku / SUI 集成与真实授权状态修复：补齐官方 ShizukuProvider 入口（authorities=${applicationId}.shizuku、multiprocess=false、exported=true、受 INTERACT_ACROSS_USERS_FULL 保护），保留 SUI 自动初始化；将服务在线、版本、系统授权、应用内启用/显式撤销与真实 shell uid 探测分开，缓存授权或探测失败不再伪报 Ready，回调/onResume 重新验证，成功后 ticker 不重复执行特权命令；Root 首次等待延长到 60 秒，记录实际失败原因，进程重建后自动重新检测已保存的 Root 授权
-          - 横屏桌宠几何候选修复：竖横屏采用同一档位尺寸，不再因屏幕方向把 large 从 76dp 压到约 36dp；桌宠/状态条/气泡统一使用旋转后物理屏幕坐标与全屏窗口 flags，可计算到物理四边，旋转/分屏时迁移当前位置与停靠点。该部分已通过尺寸/几何单测，实际窗口 flags、真机显示与拖拽仍待反馈复核
-          - 验证与边界：54 个测试类、339 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；实际 APK 核对 provider 与设置页 exported=false。SUI 注入恢复后真机已验证 Initialize Sui:true、应用显示服务在线并可弹出 Sui 原生授权选择；未代替用户选择授权，实际授权回调与 Root 在获授权新包上的流程仍待实测。正式发布 APK 由 CI 使用发布签名重建，与本地 Debug 包大小/哈希不同
+          - 修复 v4.32.0 真机实测发现的 SUI 首次特权验证超时：SUI 原生授权弹窗成功返回后，实际 id -u 探测仅等待4秒，而 SUI 冷启动 shell app_process 超过4秒，应用反复强杀探测进程并显示「执行超时已终止」。v4.32.1 将单次实际探测等待延长到45秒并保留进程/输出读取与失败原因；已验证可用的缓存有效期调整为60秒，AI 特权命令失败仍清除验证并可立即重验
+          - 本版保留 v4.32.0 全部内容：插件页后续安装首装未选/失败/卸载的19项可选预装插件及最新版解析（仅放开 pnpm 发布冷却期，其余保护保持）；ShizukuProvider/SUI授权状态修复、Root首次授权等待60秒与进程重建自动重验；横屏桌宠尺寸与物理贴边候选几何修复
+          - 验证：54 个测试类、339 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）。在官方签名 v4.32.0 的 803SH 上实测：从 v4.30.0 保留 UID10274/APatch 授权覆盖升级成功，Root 显示「已授权并验证」，进程重建后恢复页面自动重验仍成功；SUI 注入后 provider 自动初始化、应用发起请求并弹出原生选择，用户选择「仅限这一次 (Shell)」后授权状态为真，但暴露出上述4秒超时缺陷，因此发布 v4.32.1。v4.32.1 延长等待后的完整 Ready 复测与正式资产哈希在 README/发布记录中更新；横屏桌宠窗口实机仍待反馈确认
+
 
 
 
