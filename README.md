@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.32.1**（versionCode 330；修复官方 v4.32.0 真机实测发现的 SUI 首次 id -u 探测4秒超时缺陷，保留 v4.32.0 的插件页后续安装、Shizuku/SUI/Root 改进与横屏桌宠几何候选）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.32.2**（versionCode 331；修复 ShizukuRemoteProcess 未覆写 Process.waitFor(timeout) 导致 SUI 验证/命令立即失败的根因，改用 waitForTimeout；保留 v4.32.0 的插件页后续安装、Shizuku/SUI/Root 改进与横屏桌宠几何候选）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -231,7 +231,13 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 
 
 
-## v4.32.1 SUI 首次实际探测超时修复（versionCode 330）
+## v4.32.2 SUI 远程进程等待方式根因修复（versionCode 331）
+
+- **v4.32.1 实测仍失败且不能只说成45秒不够**：官方 v4.32.1（330）在803SH从v4.32.0保留数据/UID10274升级后，Root仍自动重验成功；SUI授权仍在但实际探测不到4秒就显示「执行超时已终止」。核对 `rikka.shizuku.ShizukuRemoteProcess` 字节码：类只实现无超时 `waitFor()` 与自有 `boolean waitForTimeout(long,TimeUnit)`，没有覆写 Java `Process.waitFor(timeout,unit)`；原 `ShizukuGateway.runRaw` 与 `DeviceControlService.runPrivilegedRaw` 调用继承的默认实现会立即返回/异常，不会真正等满定时器，因此仅延长4s→45s无效。
+- **修复**：[ShizukuGateway.kt](app/src/main/java/com/dsh/launcher/control/ShizukuGateway.kt) 新增 `awaitProcess(p,timeoutMs)`：`ShizukuRemoteProcess` 显式调用 `waitForTimeout(timeoutMs, MILLISECONDS)`，普通 Root `Process` 继续使用标准 `waitFor(timeout)`；实际 `id -u` 探测等待45秒、成功缓存60秒、AI调用 `DeviceControlService.runPrivilegedRaw` 的 SUI 分支共用该等待方式，超时才销毁并明确报原因。SUI/Shizuku 授权及每条确认边界不变。
+- **验证**：干净 JDK21 `./gradlew :app:clean :app:testDebugUnitTest :app:assembleDebug`：**54测试类 / 339 tests / 0 failures / 0 errors / 0 skipped**；本地Debug APK **92,794,013字节**，SHA-256 `3745c3d80ab8e4ca290b47fa12ea4cca98dad398abbe14c0a28c92b1a6a81eb1`，versionCode331/4.32.2。v4.32.1(330)与v4.32.0标签均保持不动；最终正式资产与真实SUI Ready/命令实测见后续发布记录。
+
+## v4.32.1 SUI 首次实际探测超时修复（versionCode 330，已被 v4.32.2 取代）
 
 - **真机实测发现的缺陷**：官方签名 v4.32.0（versionCode329，资产84,094,251字节 SHA-256 `5f8d86ced0027fa768ef613620106080266f6f27f41e00899f4061d0f9957d18`，正式证书 ed29…，由 v4.30.0 保留 UID10274/数据原地覆盖升级）在 803SH APatch+注入后的 Zygisk-SUI 实测：Root 点击后显示「已授权并验证」，强停重建进程后回控制页自动重新探测仍显示已验证。ShizukuProvider 日志 `Initialize Sui: true`；SUI 页面先显示服务在线尚未授权，点击后弹出原生全访问选择；用户选「仅限这一次 (Shell)」后状态转为「系统已授权 · 应用内后端尚未启用」，点击启用真实启动 uid=2000 shell app_process，但原4秒探测定时器在 SUI 冷启动完成前强杀进程，界面报「执行超时已终止」，随后重试仍反复超时。不是权限失败或伪造 Ready，而是探测等待过短。
 - **修复**：[ShizukuGateway.kt](app/src/main/java/com/dsh/launcher/control/ShizukuGateway.kt) 将实际只读 `id -u` 探测等待从4秒延长到45秒，仍保留超时强杀与脱敏错误；只在实际探测成功且缓存权限仍为真时 Ready，已成功验证的缓存有效期调为60秒，AI 特权执行失败仍清除验证并可立即重验；成功后的页面 ticker 仍不周期执行特权命令，失败重试保持限频。无需修改用户已授予的 SUI/Shizuku 系统权限，不改变每条 shell 原生确认。

@@ -248,7 +248,7 @@ class DeviceControlService : Service() {
         private fun runPrivilegedRaw(backend: String, cmd: String, timeout: Long): ExecResult {
             val p: Process = try { if (backend == "root") ProcessBuilder("/system/bin/su", "-c", cmd).start() else ShizukuGateway.startProcess(cmd) } catch (t: Throwable) { if (backend == "shizuku") ShizukuGateway.clearVerification(); return ExecResult(-1, ByteArray(0), "无法启动 " + backend + "：" + (t.cause?.message ?: t.message ?: t.javaClass.simpleName)) }
             val out = ByteArrayOutputStream(); val err = ByteArrayOutputStream(); val t1 = Thread { runCatching { p.inputStream.use { it.copyTo(out) } } }; val t2 = Thread { runCatching { p.errorStream.use { it.copyTo(err) } } }; t1.start(); t2.start()
-            val finished = runCatching { p.waitFor(timeout, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            val finished = ShizukuGateway.awaitProcess(p, timeout)
             if (!finished) { runCatching { p.destroyForcibly() }; return ExecResult(-124, out.toByteArray(), "执行超时，已终止。\n" + err.toString(Charsets.UTF_8.name())) }
             t1.join(800); t2.join(800); return ExecResult(runCatching { p.exitValue() }.getOrDefault(-1), out.toByteArray(), err.toString(Charsets.UTF_8.name()).take(30_000))
         }

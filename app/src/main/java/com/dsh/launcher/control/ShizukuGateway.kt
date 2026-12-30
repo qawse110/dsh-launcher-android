@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.SystemClock
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuRemoteProcess
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -55,6 +56,17 @@ object ShizukuGateway {
         return m.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
     }
 
+    /**
+     * ShizukuRemoteProcess 没有覆写 Java Process.waitFor(timeout,unit)：父类默认实现会在极短时间内抛错/返回 false，
+     * 并非真正等待超时。必须显式调用它自己的 waitForTimeout；普通 root Process 继续用标准 waitFor。
+     */
+    fun awaitProcess(p: Process, timeoutMs: Long): Boolean {
+        return try {
+            if (p is ShizukuRemoteProcess) p.waitForTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            else p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) { false }
+    }
+
     private fun runRaw(command: String, timeoutMs: Long): ExecResult {
         val p = try { startProcess(command) } catch (t: Throwable) {
             return ExecResult(-1, ByteArray(0), "无法启动 shizuku：" + (t.cause?.message ?: t.message ?: t.javaClass.simpleName))
@@ -63,7 +75,7 @@ object ShizukuGateway {
         val t1 = Thread { runCatching { p.inputStream.use { it.copyTo(out) } } }
         val t2 = Thread { runCatching { p.errorStream.use { it.copyTo(err) } } }
         t1.start(); t2.start()
-        val finished = runCatching { p.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        val finished = awaitProcess(p, timeoutMs)
         if (!finished) { runCatching { p.destroyForcibly() }; return ExecResult(-124, out.toByteArray(), "执行超时，已终止。\n" + err.toString(Charsets.UTF_8.name())) }
         t1.join(800); t2.join(800)
         return ExecResult(runCatching { p.exitValue() }.getOrDefault(-1), out.toByteArray(), err.toString(Charsets.UTF_8.name()).take(4_000))
