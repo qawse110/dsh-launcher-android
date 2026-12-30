@@ -226,7 +226,21 @@ class DeviceControlService : Service() {
         fun revokeAll() { ControlApprovals.cancelAll(); grants.clear(); ControlEvents.publish() }
         internal fun grantsFor(session: String) = grants[session]?.toList() ?: emptyList()
         fun rootAllowed(ctx: Context): Boolean = rootProbeOk && ControlPrefs.allowRoot(ctx)
-        fun probeRoot(ctx: Context): Boolean { val r = runPrivilegedRaw("root", "id", 15_000); rootProbeOk = r.exit == 0 && r.text.contains("uid=0"); return rootProbeOk }
+        /** 首次 Root 授权需用户在 APatch/Magisk/KernelSU 上点允许；等待实测60秒，超时才终止并保留可诊断原因。 */
+        fun probeRoot(ctx: Context, timeoutMs: Long = 60_000L): Boolean {
+            val r = runPrivilegedRaw("root", "id", timeoutMs)
+            val ok = r.exit == 0 && r.text.contains("uid=0")
+            rootProbeOk = ok
+            lastPrivilegeError = if (ok) null else {
+                val err = r.stderr.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
+                when {
+                    r.exit == -124 -> "等待 Root 管理器授权超时（" + (timeoutMs / 1000L) + " 秒）；请在手机上点允许后重试"
+                    r.exit == -1 -> err.ifBlank { "无法启动 Root 管理器 su" }.take(180)
+                    else -> "exit=" + r.exit + err.let { if (it.isBlank()) "" else "：" + it.take(150) }
+                }
+            }
+            return ok
+        }
         fun shizukuReady(ctx: Context): Boolean = ShizukuGateway.ready(ctx, allowBlockingProbe = true)
         private fun privilegedBackend(ctx: Context): String? = when { rootAllowed(ctx) -> "root"; shizukuReady(ctx) -> "shizuku"; else -> null }
         private fun privilegedBackend(): String? = service?.let { privilegedBackend(it) }

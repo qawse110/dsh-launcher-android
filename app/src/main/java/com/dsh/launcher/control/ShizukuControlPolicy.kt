@@ -27,7 +27,7 @@ object ShizukuControlPolicy {
         verified: Boolean? = null,
         probeError: String? = null,
     ): ShizukuUiModel {
-        if (!binderAlive) return ShizukuUiModel(ShizukuPhase.SERVICE_MISSING, "未检测到在线的 Shizuku/SUI 服务。请安装并启动 Shizuku 或 SUI后再试；应用不会自动安装第三方管理器。", "重新检测 Shizuku/SUI 服务", ShizukuAction.RECHECK)
+        if (!binderAlive) return ShizukuUiModel(ShizukuPhase.SERVICE_MISSING, "未检测到在线的 Shizuku/SUI 服务。请确认 Shizuku 管理器已启动并授予本应用权限；若使用 SUI / Zygisk-SUI，请确认模块已正确注入（安装或更新模块后通常需要重启手机）。应用不会自动安装管理器，也不会绕过系统授权。", "重新检测 Shizuku/SUI 服务", ShizukuAction.RECHECK)
         if (preV11) return ShizukuUiModel(ShizukuPhase.UNSUPPORTED_VERSION, "检测到旧版 Shizuku（v11 以前不受支持），请更新管理器。", "重新检测", ShizukuAction.RECHECK)
         if (appAllowed) {
             if (!cachedGranted) return ShizukuUiModel(ShizukuPhase.PERMISSION_REQUIRED, "服务在线 · 系统授权已不可用，请重新请求 Shizuku/SUI 授权。", "重新请求 Shizuku/SUI 授权", ShizukuAction.REQUEST_PERMISSION, "系统授权已撤销或失效")

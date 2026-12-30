@@ -62,10 +62,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 预装插件改为安装时获取最新版：保留 19 项身份/摘要白名单，npm 项不再固定 @x.y.z，而是在实际安装前解析 registry 的 latest 精确版本（官方源优先、备用源回退）；顾问开发版与 GitHub 插件安装默认分支最新 HEAD 的完整 SHA。解析失败明确失败，不静默退回旧固定版；安装后以精确版本/固定提交保存
-          - 插件页新增更新能力：进入/刷新自动检查，支持单项与全部更新所有 npm 在线扩展和所有通过 GitHub 安装的扩展（含顾问开发版）；执行前重新解析最新目标，失败项保留并继续其余项，成功后提示需重启 DSH 加载更新。内置组件、路由预设和本地来源不参与
-          - 安全边界：仅为预装/更新子进程设置 pnpm_config_minimum_release_age=0，放开版本发布冷却期以获取刚发布的最新版；不写全局配置，不放行依赖构建脚本，不关闭 trustPolicy/blockExoticSubdeps，不接受声明不兼容当前 DSH 的版本。需要未批准构建脚本或 DSH 不兼容的最新版仍会更新失败并保持原版本
-          - 验证：49 个测试类、311 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；宿主机用与启动器一致的官方 pnpm 11.7.0 实测刚发布的 dsh-context@0.101.1 被冷却期 ERR_PNPM_NO_MATURE_MATCHING_VERSION 拒绝，仅在子进程放开 minimumReleaseAge 后成功安装精确版，其他保护保持默认。当前手机为正式签名 v4.29.1 非 debuggable，本轮未卸载用户数据，新插件页手势/完整真机在线更新尚待安装正式新版后确认，详见 README；正式发布 APK 由 CI 使用发布签名重建，与本地 Debug 包大小/哈希不同
+          - 插件页可随时安装可选预装插件：首装未选择、失败或卸载后的 19 项可选预装扩展不再只能靠引导页，插件页新增「可选预装插件 · 未安装」列表、原生确认与后台单项安装；npm 解析 registry latest、GitHub 解析默认分支完整 SHA，成功后刷新已安装列表、设置重启 DSH 提示并同步清理首装失败待重试项。仅放开 pnpm 发布冷却期，构建脚本审批、trustPolicy/blockExoticSubdeps 与 DSH 兼容检查保持
+          - Shizuku / SUI 集成与真实授权状态修复：补齐官方 ShizukuProvider 入口（authorities=${applicationId}.shizuku、multiprocess=false、exported=true、受 INTERACT_ACROSS_USERS_FULL 保护），保留 SUI 自动初始化；将服务在线、版本、系统授权、应用内启用/显式撤销与真实 shell uid 探测分开，缓存授权或探测失败不再伪报 Ready，回调/onResume 重新验证，成功后 ticker 不重复执行特权命令；Root 首次等待延长到 60 秒，记录实际失败原因，进程重建后自动重新检测已保存的 Root 授权
+          - 横屏桌宠几何候选修复：竖横屏采用同一档位尺寸，不再因屏幕方向把 large 从 76dp 压到约 36dp；桌宠/状态条/气泡统一使用旋转后物理屏幕坐标与全屏窗口 flags，可计算到物理四边，旋转/分屏时迁移当前位置与停靠点。该部分已通过尺寸/几何单测，实际窗口 flags、真机显示与拖拽仍待反馈复核
+          - 验证与边界：54 个测试类、339 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）；实际 APK 核对 provider 与设置页 exported=false。SUI 注入恢复后真机已验证 Initialize Sui:true、应用显示服务在线并可弹出 Sui 原生授权选择；未代替用户选择授权，实际授权回调与 Root 在获授权新包上的流程仍待实测。正式发布 APK 由 CI 使用发布签名重建，与本地 Debug 包大小/哈希不同
+
 
 
           **签名与安装**：自 v4.25.0 起使用新发布签名证书；v4.24.0 及更早的旧证书签名 APK 已废弃，不应作为可信升级来源。若仍在使用旧证书版本，请先卸载再安装本 Release；v4.25.0 及之后版本可直接覆盖升级。

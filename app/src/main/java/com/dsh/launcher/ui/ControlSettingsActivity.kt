@@ -44,6 +44,10 @@ class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermission
         // 回到页面或从管理器手动改权限后强制重新验证一次；已成功状态不允许 ticker 周期重复执行特权命令。
         if (ControlPrefs.allowShizuku(this) && !ControlPrefs.shizukuRevoked(this)) ShizukuGateway.clearVerification()
         ControlEvents.listener = refreshEvents; handler.removeCallbacks(ticker); handler.post(ticker); refresh()
+        // 进程重建会清空内存中的 rootProbeOk；若用户此前已允许后端，恢复页面时自动重新验证已持久化的 su 授权。
+        if (ControlPrefs.allowRoot(this) && !DeviceControlService.rootProbeOk && !ui.busy) {
+            probeRootAsync("检测到已允许 Root；正在重新验证实际 su 能力（已保存的授权通常无需再次弹窗）…")
+        }
     }
     override fun onPause() { handler.removeCallbacks(ticker); if (ControlEvents.listener === refreshEvents) ControlEvents.listener = null; super.onPause() }
     override fun onDestroy() { runCatching { Shizuku.removeRequestPermissionResultListener(this) }; super.onDestroy() }
@@ -75,14 +79,15 @@ class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermission
         val cleanNotice = if (ui.notice?.startsWith("Shizuku/SUI 已授权并验证") == true && model.phase != ShizukuPhase.READY) null else ui.notice
         ui = ui.copy(
             enabled = enabled, accessibility = ControlAccessibility.available(), rootAllowed = ControlPrefs.allowRoot(this),
-            rootAuthorized = enabled && DeviceControlService.rootAllowed(this), shizukuAllowed = allowed,
+            rootAuthorized = enabled && DeviceControlService.rootAllowed(this), rootVerified = ControlPrefs.allowRoot(this) && DeviceControlService.rootProbeOk,
+            rootError = DeviceControlService.lastPrivilegeError, shizukuAllowed = allowed,
             shizukuReady = enabled && model.phase == ShizukuPhase.READY, shizuku = model, pending = ControlApprovals.count(), authorizedGrants = grants,
             notice = cleanNotice, error = report ?: ui.error?.takeUnless { it.startsWith("Shizuku/SUI 特权探测失败") },
         )
         if (allowed && GatewayNeedsProbe()) launchProbe()
     }
 
-    private fun GatewayNeedsProbe(): Boolean = ShizukuGateway.needsProbe(ControlPrefs.allowShizuku(this) && !ControlPrefs.shizukuRevoked(this), 5_000L)
+    private fun GatewayNeedsProbe(): Boolean = ShizukuGateway.needsProbe(ControlPrefs.allowShizuku(this) && !ControlPrefs.shizukuRevoked(this), 10_000L)
 
     /** 后台只读探测 id -u；结果回主线程发布，离开页面/销毁后的迟到结果丢弃。 */
     private fun launchProbe() {
@@ -113,11 +118,29 @@ class ControlSettingsActivity : AppCompatActivity(), Shizuku.OnRequestPermission
     private fun openAccessibility() { runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.onFailure { ui = ui.copy(error = "无法打开无障碍设置：" + it.message) } }
     private fun toggleRoot() {
         if (ui.busy) return
-        if (ControlPrefs.allowRoot(this)) { ControlPrefs.setAllowRoot(this, false); ui = ui.copy(notice = "已撤销应用内 Root 后端许可；系统 Root 管理器中的授权需另行撤销。", error = null); refresh(); return }
-        ui = ui.copy(busy = true, error = null, notice = "正在请求 Root（手机上的 Root 管理器可能弹出授权）…"); refresh()
+        if (ControlPrefs.allowRoot(this) && DeviceControlService.rootProbeOk) {
+            ControlPrefs.setAllowRoot(this, false); DeviceControlService.rootProbeOk = false; DeviceControlService.lastPrivilegeError = null
+            ui = ui.copy(notice = "已撤销应用内 Root 后端许可；系统 Root 管理器中的授权需另行撤销。", error = null, rootError = null); refresh(); return
+        }
+        probeRootAsync(if (ControlPrefs.allowRoot(this)) "正在重新检测 Root；若管理器再次询问请点允许（最长等待 60 秒）…" else "正在请求 Root；请留意 APatch/Magisk/KernelSU 授权弹窗并在 60 秒内点允许…")
+    }
+    private fun probeRootAsync(message: String) {
+        if (ui.busy) return
+        ui = ui.copy(busy = true, notice = message, error = null); refresh()
         thread(name = "control-root-probe") {
-            val ok = DeviceControlService.probeRoot(this)
-            runOnUiThread { if (isFinishing || isDestroyed) return@runOnUiThread; if (ok) { ControlPrefs.setAllowRoot(this, true); ui = ui.copy(busy = false, notice = "Root 已授权；可提供特权截图、输入、应用控制与逐条确认的 shell。", error = null) } else ui = ui.copy(busy = false, notice = null, error = "Root 不可用或未获授权（需在 APatch/Magisk/KernelSU 中允许本应用）。") ; refresh() }
+            val ok = DeviceControlService.probeRoot(this, 60_000L)
+            val why = DeviceControlService.lastPrivilegeError
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ok) {
+                    ControlPrefs.setAllowRoot(this, true)
+                    ui = ui.copy(busy = false, notice = "Root 已授权并验证：可提供特权截图、输入、应用控制与逐条确认的 shell。", error = null)
+                } else {
+                    ControlPrefs.setAllowRoot(this, false)
+                    ui = ui.copy(busy = false, notice = null, error = "Root 尚不可用：" + (why ?: "未获授权，请在 APatch/Magisk/KernelSU 中允许本应用"), rootError = why ?: "未获授权或 Root 管理器未响应")
+                }
+                refresh()
+            }
         }
     }
     private fun requestShizuku() {

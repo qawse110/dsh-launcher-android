@@ -20,6 +20,8 @@ data class ControlSettingsUiState(
     val accessibility: Boolean = false,
     val rootAllowed: Boolean = false,
     val rootAuthorized: Boolean = false,
+    val rootVerified: Boolean = false,
+    val rootError: String? = null,
     val shizukuAllowed: Boolean = false,
     val shizukuReady: Boolean = false,
     val shizuku: ShizukuUiModel = ShizukuControlPolicy.evaluate(false, false, false, false, false),
@@ -50,8 +52,8 @@ fun ControlSettingsScreen(state: ControlSettingsUiState, onBack: () -> Unit, onT
                 SecondaryButton("打开系统无障碍设置", onClick = onOpenA11y)
                 HorizontalDivider()
                 Text("Root（APatch / Magisk / KernelSU）", style = MiuixTheme.textStyles.title2)
-                StatusLine(if (state.rootAllowed && state.rootAuthorized) "已授权：可截图、注入手势/按键、启动/停止应用与每条确认的 shell。" else if (state.rootAllowed) "已允许但当前 Root 不可用或授权被撤销。" else "未允许")
-                SecondaryButton(if (state.rootAllowed) "撤销 Root 后端" else "授权 / 检测 Root", onClick = onRoot, enabled = !state.busy)
+                StatusLine(if (state.rootVerified) "已授权并验证：可截图、注入手势/按键、启动/停止应用与每条确认的 shell。" else if (state.rootAllowed) "已允许但当前 Root 尚未验证可用" + (state.rootError?.let { "：" + it } ?: "。") else state.rootError ?: "未允许")
+                SecondaryButton(if (state.rootVerified) "撤销 Root 后端" else if (state.rootAllowed) "重新检测 Root" else "授权 / 检测 Root", onClick = onRoot, enabled = !state.busy)
                 HorizontalDivider()
                 Text("Shizuku / SUI", style = MiuixTheme.textStyles.title2)
                 StatusLine(state.shizuku.status)
