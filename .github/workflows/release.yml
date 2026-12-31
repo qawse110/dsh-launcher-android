@@ -62,10 +62,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 修复 Magpie 配置页显示 Sign in 但没有可用密码：为 Magpie 子进程生成并注入随机网页密钥后，启动日志故意不含 key，v4.32.3 改用同环境的官方 magpie web link --addr 取得带认证链接，按 Magpie 0.1.8105 实测输出?k=解析，只接受本次回环端口/合法key；链接仅存进程内存，不写日志或磁盘。link失败只阻止打开配置页并返回脱敏错误，不销毁健康网关或不回归DSH接入
-          - 修复手机操控插件无法加载注册 phone_run_code：真机 DSH 日志报 cannot get property "tools" without inject，插件已增加 Cordis export const inject = ['tools']；内部 Shizuku/SUI 与 Root 后端授权、逐条原生确认边界不变
-          - 本版保留 v4.32.0-v4.32.2 全部已发布改进：插件页后续安装可选预装插件与最新版解析、ShizukuProvider/SUI授权状态和 waitForTimeout 实际验证、Root等待60秒/重验、Tailscale LAN通道；横屏桌宠候选几何仍待真机反馈
-          - 验证：54个测试类、342项 JVM/Robolectric 测试全部通过（0失败/错误/跳过）；真实 Magpie 0.1.8105 隔离CLI探测确认 link退出0且携带?k=认证参数。正式发布 APK 由 CI 发布签名重建，安装后最终真实配置页/部分用户数据验证见 README 发布记录
+          - 新增 Magpie 配置网页 Tailscale 远程访问（默认关闭）：在设置页显式开启后仅绑定在线 tailscale0 IPv4 的独立端口100.x:3091，经专用回环 TCP 中继到 Magpie 回环网页端口；不开放 Wi-Fi、FRP、公网、mDNS或0.0.0.0。Tailscale离线/关闭/端口失败会释放监听且不阻断DSH
+          - 专属随机网页密钥持久化在 AndroidKeyStore AES-256-GCM 加密存储（noBackupFilesDir），不经日志、Intent或DSH传给模型；本机设置页仅遮蔽显示远程入口，用户显式点击才把含登录密钥的链接写入剪贴板；可重置密钥使旧链接/旧会话失效并重建Magpie服务。持有链接等同Magpie配置权限，请仅发给自己的设备
+          - 保留 v4.32.3 的 Magpie 本机认证链接修复与手机操控插件 tools 注入修复、以及 v4.32.0-v4.32.2 的插件后续安装/更新、Shizuku/SUI/Root、Tailscale LAN 通道与横屏桌宠候选几何改进
+          - 验证：本地构建与既有342项测试通过；官方 Magpie 0.1.8105 CLI帮助确认持久key/MAGPIE_WEB_URL/web link能力。正式签名包安装后的 AndroidKeyStore真实读写、Tailscale远端认证/静态与API/WebSocket、关闭撤下与密钥轮换结果见README发布记录
+
 
 
 

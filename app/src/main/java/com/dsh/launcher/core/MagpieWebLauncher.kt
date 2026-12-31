@@ -60,9 +60,12 @@ object MagpieWebLauncher {
     private class Session(
         val process: Process, @Volatile var url: String?, val port: Int, val gatewayPort: Int,
         val linkBin: File, val linkHome: File, val linkEnv: Map<String, String>,
+        val externalUrl: String? = null,
     )
 
     @Volatile private var session: Session? = null
+    /** 由 MagpieRemoteRuntime 设置的已认证外部 origin；null=仅本机回环模式。 */
+    @Volatile private var desiredExternalUrl: String? = null
     @Volatile private var lastStatus = GatewayStatus(false, false, null, "尚未启动")
     /** 仅表示本次应用进程中是否有 DSH 期望使用网关；不持久化，避免开机自启。 */
     @Volatile private var wantedForDsh = false
@@ -75,7 +78,7 @@ object MagpieWebLauncher {
     fun open(ctx: Context): Result<Ready> {
         val app = ctx.applicationContext
         val current = session
-        if (current != null && current.process.isAlive && loopbackOpen(current.port)) {
+        if (current != null && current.process.isAlive && loopbackOpen(current.port) && current.externalUrl == desiredExternalUrl) {
             val auth = authenticatedUrl(current)
             return auth.fold({ Result.success(Ready(it, current.port, true)) }, { Result.failure(it) })
         }
@@ -86,7 +89,7 @@ object MagpieWebLauncher {
         var lastError: Throwable = IOException("Magpie 配置服务未返回可用本地地址")
         repeat(3) {
             val port = nextFreePort()
-            val result = startAttempt(app, bin, port)
+            val result = startAttempt(app, bin, port, desiredExternalUrl)
             if (result.isSuccess) {
                 // 服务已健康就绪后只为配置页取得认证链接；取得失败保留网关（DSH 接入不因网页链接失败而中断），但不开 Sign in 页面。
                 val active = session ?: return Result.failure(IOException("Magpie 本地服务状态丢失，请重试"))
@@ -103,6 +106,31 @@ object MagpieWebLauncher {
     /** 内置配置 WebView 从内存取得地址；进程已退出时返回 null，不返回过期 URL。 */
     fun currentUrl(): String? = synchronized(this) { session?.takeIf { it.process.isAlive }?.url }
 
+    fun activeWebPort(): Int? = synchronized(this) { session?.takeIf { it.process.isAlive && loopbackOpen(it.port) }?.port }
+
+    /** 切换 Magpie web 的外部反向代理 origin；会重启自有进程以注入官方 MAGPIE_WEB_URL。 */
+    @Synchronized
+    fun configureExternal(ctx: Context, externalUrl: String?): GatewayStatus {
+        val app = ctx.applicationContext
+        val previous = desiredExternalUrl
+        desiredExternalUrl = externalUrl
+        val current = session
+        if (current != null && current.process.isAlive && current.externalUrl != externalUrl) stopLocked("切换 Magpie 配置服务连接模式")
+        if (externalUrl == null && previous != null && !wantedForDsh) return lastStatus
+        if (externalUrl != null || wantedForDsh) return ensureGateway(app, keepForDsh = wantedForDsh)
+        return lastStatus
+    }
+
+    /** 密钥轮换后强制自有 Magpie 用新 key 重启；外部未知实例不杀。 */
+    @Synchronized
+    fun restartForNewKey(ctx: Context): GatewayStatus {
+        val current = session
+        if (current != null) stopLocked("Magpie 远程密钥已重置，重启配置服务")
+        val external = desiredExternalUrl
+        if (external != null || wantedForDsh) return ensureGateway(ctx.applicationContext, keepForDsh = wantedForDsh)
+        return lastStatus
+    }
+
     /**
      * DSH 启动前或设置页开启后调用。keepForDsh=true 时本次进程运行期负责在拥有
      * 的 Magpie 意外退出后有限重试；显式停止 DSH / 关闭接入会取消该意图。
@@ -112,7 +140,7 @@ object MagpieWebLauncher {
         val app = ctx.applicationContext
         if (keepForDsh) wantedForDsh = true
         val current = session
-        if (current != null && current.process.isAlive) {
+        if (current != null && current.process.isAlive && current.externalUrl == desiredExternalUrl) {
             return if (gatewayHealthy(current.gatewayPort)) {
                 lastStatus = GatewayStatus(true, true, current.gatewayPort, "本地网关运行中")
                 lastStatus
@@ -121,18 +149,18 @@ object MagpieWebLauncher {
                 lastStatus
             }
         }
-        if (current != null) session = null
+        if (current != null) stopLocked("切换 Magpie 配置服务连接模式")
         val gwPort = gatewayPort(app)
             ?: return unavailable("Magpie 的网关端口配置无效；未改动任何 DSH 配置")
         // 先探测已有健康实例。它可能是外部启动的 Magpie，也可能是启动器进程被系统回收后的遗留子进程。
         // 此时没有本进程可用的随机网页地址，但网关可以安全复用；不凭端口直接判成功。
-        if (gatewayHealthy(gwPort)) {
+        if (desiredExternalUrl == null && gatewayHealthy(gwPort)) {
             lastStatus = GatewayStatus(true, false, gwPort, "正在复用已有 Magpie 网关（非本次启动）")
             return lastStatus
         }
         val bin = installedBinary(app)
             ?: return unavailable("Magpie 未安装或不可执行")
-        val started = startAttempt(app, bin, nextFreePort())
+        val started = startAttempt(app, bin, nextFreePort(), desiredExternalUrl)
         if (started.isSuccess) return lastStatus
         return unavailable(started.exceptionOrNull()?.message ?: "Magpie 网关启动失败")
     }
@@ -155,7 +183,7 @@ object MagpieWebLauncher {
     /** 仅测试清理单例状态；不读写 DSH/Magpie 的配置或凭据。 */
     @Synchronized
     internal fun resetForTest() {
-        wantedForDsh = false
+        wantedForDsh = false; desiredExternalUrl = null
         watchToken++
         val current = session
         session = null
@@ -185,18 +213,19 @@ object MagpieWebLauncher {
         lastStatus = GatewayStatus(false, false, current.gatewayPort, detail)
     }
 
-    private fun startAttempt(ctx: Context, bin: File, port: Int): Result<Ready> {
+    private fun startAttempt(ctx: Context, bin: File, port: Int, externalUrl: String? = null): Result<Ready> {
         val home = TermuxRuntime.home(ctx).apply { mkdirs() }
         val gwPort = gatewayPort(ctx)
             ?: return Result.failure(IOException("Magpie 的网关端口配置无效"))
         lastStatus = GatewayStatus(false, false, gwPort, "正在启动本地 Magpie 网关")
-        val key = ByteArray(32).also(keyRandom::nextBytes)
-            .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+        // 专属远程凭据：AndroidKeyStore 加密持久化；同一 key 供本机与用户显式复制的 Tailscale 链接使用。
+        val key = MagpieRemoteAuth.getOrCreate(ctx)
         val command = listOf(bin.absolutePath, "web", "--no-open", "--addr", "127.0.0.1:$port")
         val childEnv = LinkedHashMap<String, String>(TermuxEnv.magpieDshEnv(ctx))
         // 只有 Magpie 得到网页临时 key；DSH 的 Web UI exports 与本进程环境均不注入它。
         childEnv["MAGPIE_WEB_KEY"] = key
         childEnv["NO_COLOR"] = "1"
+        if (externalUrl != null) childEnv["MAGPIE_WEB_URL"] = externalUrl
         val process = try {
             val starter = testHooks?.startProcess
             if (starter != null) starter(command, home, childEnv)
@@ -258,7 +287,7 @@ object MagpieWebLauncher {
             return Result.failure(IOException(detail.take(300)))
         }
         // 启动日志 URL 在设置 MAGPIE_WEB_KEY 后不含 key；这里只发布健康网关会话，配置页打开时再单独解析认证链接。
-        val ready = Session(process, null, port, gwPort, bin, home, LinkedHashMap(childEnv))
+        val ready = Session(process, null, port, gwPort, bin, home, LinkedHashMap(childEnv), externalUrl)
         session = ready
         lastStatus = GatewayStatus(true, true, gwPort, "本地网关运行中")
         armExitWatcher(ctx, process)
@@ -359,7 +388,8 @@ object MagpieWebLauncher {
     /** 只补齐当前会话缺失的认证链接；失败绝不销毁已健康进程或清除网关会话。 */
     private fun authenticatedUrl(current: Session): Result<String> {
         current.url?.let { return Result.success(it) }
-        val resolved = fetchAuthenticatedUrl(current.linkBin, current.linkHome, current.port, current.linkEnv)
+        // 本机 WebView 始终使用回环认证链接；MAGPIE_WEB_URL 只给 web 进程用于识别反向代理外部 origin，link 子进程不继承它。
+        val resolved = fetchAuthenticatedUrl(current.linkBin, current.linkHome, current.port, current.linkEnv.filterKeys { it != "MAGPIE_WEB_URL" })
         resolved.onSuccess { current.url = it }
         return resolved
     }

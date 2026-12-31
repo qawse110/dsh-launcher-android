@@ -23,6 +23,10 @@ import com.dsh.launcher.core.MagpieInstaller
 import com.dsh.launcher.core.MagpieOnlineClient
 import com.dsh.launcher.core.MagpieRelease
 import com.dsh.launcher.core.MagpieWebLauncher
+import com.dsh.launcher.core.MagpieRemoteRuntime
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import com.dsh.launcher.core.OptionalEnvironment
 import com.dsh.launcher.core.PreinstallStatus
 import com.dsh.launcher.core.Supervisor
@@ -43,6 +47,8 @@ class SettingsActivity : AppCompatActivity() {
     private var metadataError: String? = null
     private var notice: String? = null
     private var integrationNotice: String? = null
+    private var remoteBusy = false
+    private var remoteNotice: String? = null
     private var lastCheckAt = 0L
     private var ui by mutableStateOf(MagpieSettingsUiState())
 
@@ -57,6 +63,9 @@ class SettingsActivity : AppCompatActivity() {
                 onPrimary = { onPrimary() },
                 onSecondary = { onSecondary() },
                 onIntegration = { onIntegrationToggle() },
+                onRemoteToggle = { onRemoteToggle() },
+                onRemoteCopy = { onRemoteCopy() },
+                onRemoteRotate = { confirmRemoteRotate() },
             )
         }
     }
@@ -64,6 +73,12 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         installedState = MagpieInstaller.inspectInstalled(this)
+        if (MagpieRemoteRuntime.enabled(this) && !remoteBusy) {
+            remoteBusy = true; refreshState()
+            val app = applicationContext
+            thread(name = "magpie-remote-resume") { runCatching { MagpieRemoteRuntime.ensure(app) }; runOnUiThread { if (!isFinishing && !isDestroyed) { remoteBusy = false; refreshState() } } }
+            return
+        }
         if (busy) { refreshState(); return }
         val now = SystemClock.elapsedRealtime()
         if (checking || lastCheckAt == 0L || now - lastCheckAt >= CHECK_TTL_MS || latest == null) {
@@ -106,6 +121,64 @@ class SettingsActivity : AppCompatActivity() {
         return IntegrationUi(status, tone, note, button, installed && !busy && !integrationBusy)
     }
 
+    private fun onRemoteToggle() {
+        if (remoteBusy || busy) return
+        val enabling = !MagpieRemoteRuntime.enabled(this)
+        if (enabling && installedState == null) { remoteNotice = "请先在线安装 Magpie，再开启 Tailscale 远程访问。"; refreshState(); return }
+        remoteBusy = true; remoteNotice = if (enabling) "正在启动仅 Tailscale 的 Magpie 远程入口…" else "正在撤下 Tailscale 远程入口…"; refreshState()
+        val app = applicationContext
+        thread(name = "magpie-remote-toggle") {
+            val st = runCatching { MagpieRemoteRuntime.setEnabled(app, enabling) }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                remoteBusy = false
+                remoteNotice = when { st == null -> "操作失败，请重试"; enabling && st.running -> "已开启；请显式复制链接发给自己的 Tailscale 设备。"; enabling -> "未就绪：" + st.detail; else -> "已关闭；Tailscale 远程入口已撤下。" }
+                refreshState()
+            }
+        }
+    }
+
+    private fun onRemoteCopy() {
+        if (remoteBusy || busy) return
+        remoteBusy = true; remoteNotice = null; refreshState()
+        val app = applicationContext
+        thread(name = "magpie-remote-copy") {
+            val link = runCatching { MagpieRemoteRuntime.remoteLink(app) }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                remoteBusy = false
+                if (link != null) {
+                    runCatching { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Magpie 远程链接（含密钥）", link)) }
+                    remoteNotice = "已复制 Magpie 远程链接。链接含登录密钥，任何持有人都可配置 Magpie 与使用已配置额度，请勿发给他人或公开粘贴。"
+                } else remoteNotice = "当前未运行，未复制链接。请确认 Tailscale 在线并已开启远程访问。"
+                refreshState()
+            }
+        }
+    }
+
+    private fun confirmRemoteRotate() {
+        if (remoteBusy || busy) return
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("重置 Magpie 远程密钥？")
+            .setMessage("旧链接和已建立的 Magpie 网页会话将失效，远程设备必须重新复制新链接；自有 Magpie 服务会重启，已接入的 DSH Magpie 请求可能短暂中断。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("重置并重启") { _, _ -> onRemoteRotate() }.show()
+    }
+
+    private fun onRemoteRotate() {
+        remoteBusy = true; remoteNotice = "正在轮换密钥并重建远程入口…"; refreshState()
+        val app = applicationContext
+        thread(name = "magpie-remote-rotate") {
+            val st = runCatching { MagpieRemoteRuntime.rotateKey(app) }.getOrNull()
+            if (MagpieDshIntegration.isEnabled(app)) runCatching { MagpieDshIntegration.startForDsh(app) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                remoteBusy = false
+                remoteNotice = if (st?.running == true) "远程密钥已重置；旧链接已失效，请重新复制新链接。" else "密钥已重置，但远程入口尚未就绪：" + (st?.detail ?: "请重试")
+                refreshState()
+            }
+        }
+    }
+
     private fun onIntegrationToggle() {
         if (integrationBusy || busy) return
         val enabling = !MagpieDshIntegration.isEnabled(this)
@@ -136,6 +209,30 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun refreshState() {
         val integration = integrationState()
+        val remoteSnap = MagpieRemoteRuntime.snapshot()
+        val remote = RemoteUi(
+            enabled = remoteSnap.enabled,
+            running = remoteSnap.running,
+            busy = remoteBusy,
+            status = when {
+                remoteBusy -> "正在处理 Tailscale 远程访问…"
+                !remoteSnap.enabled -> "已关闭 · 不创建 Tailscale 监听或远程链接"
+                installedState == null -> "不可用 · 需要先安装 Magpie"
+                remoteSnap.running -> "运行中 · 仅监听 " + remoteSnap.ip + ":" + MagpieRemoteRuntime.PORT
+                else -> remoteSnap.detail
+            },
+            tone = when { remoteBusy -> UiTone.ACCENT; remoteSnap.running -> UiTone.SUCCESS; remoteSnap.enabled -> UiTone.WARNING; else -> UiTone.MUTED },
+            urlMasked = remoteSnap.urlMasked,
+            notice = remoteNotice ?: when {
+                remoteSnap.running -> "通过同一 tailnet 访问；这是 Magpie 独立登录，与 DSH 配对无关。链接含专属密钥，仅发给自己的远程设备。"
+                remoteSnap.enabled -> "等待在线 tailscale0；不会退回 Wi-Fi、蜂窝或公网监听。"
+                else -> "默认关闭。开启后仅绑定当前 tailscale0 的 IPv4:3091；不开放 Wi-Fi/FRP/公网。"
+            },
+            canToggle = !remoteBusy && !busy && (remoteSnap.enabled || installedState != null),
+            button = when { remoteSnap.enabled -> "关闭 Tailscale 远程访问"; else -> "开启 Tailscale 远程访问" },
+            canCopy = remoteSnap.running && !remoteBusy && !busy,
+            canRotate = installedState != null && !remoteBusy && !busy,
+        )
         val state = installedState
         val rel = if (metadataError == null) latest else null
         var status = ""
@@ -157,7 +254,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             note = notice ?: "正在连接 Magpie 官方更新源，请保持网络连接；当前配置服务不会被强制停止。"
         } else if (state != null) {
-            primary = "打开配置网页"; primaryEnabled = true
+            primary = "打开配置网页"; primaryEnabled = !remoteBusy
             secondaryVisible = true
             val updateAvailable = rel != null && !MagpieInstaller.isLatest(state, rel)
             when {
@@ -189,7 +286,7 @@ class SettingsActivity : AppCompatActivity() {
                 else -> "不随首次安装写入环境；仅在主动点击后在线下载并校验官方 CLI。"
             }
         }
-        ui = MagpieSettingsUiState(status, tone, note.orEmpty(), primary, primaryEnabled, secondaryVisible, secondary, secondaryEnabled, busy, integration)
+        ui = MagpieSettingsUiState(status, tone, note.orEmpty(), primary, primaryEnabled, secondaryVisible, secondary, secondaryEnabled, busy, integration, remote)
     }
 
     private fun mib(bytes: Long): Double = bytes / (1024.0 * 1024.0)
@@ -300,6 +397,7 @@ class SettingsActivity : AppCompatActivity() {
 
 private enum class UiTone { MUTED, ACCENT, SUCCESS, WARNING }
 private data class IntegrationUi(val status: String, val tone: UiTone, val note: String, val button: String, val buttonEnabled: Boolean)
+private data class RemoteUi(val enabled: Boolean = false, val running: Boolean = false, val busy: Boolean = false, val status: String = "", val tone: UiTone = UiTone.MUTED, val urlMasked: String? = null, val notice: String = "", val canToggle: Boolean = false, val button: String = "开启 Tailscale 远程访问", val canCopy: Boolean = false, val canRotate: Boolean = false)
 private data class MagpieSettingsUiState(
     val status: String = "未安装 · 按需选择",
     val tone: UiTone = UiTone.MUTED,
@@ -311,6 +409,7 @@ private data class MagpieSettingsUiState(
     val secondaryEnabled: Boolean = true,
     val busy: Boolean = false,
     val integration: IntegrationUi = IntegrationUi("接入 DSH · 需要先安装 Magpie", UiTone.MUTED, "", "开启接入 DSH", false),
+    val remote: RemoteUi = RemoteUi(),
 )
 
 @Composable
@@ -320,6 +419,9 @@ private fun SettingsScreen(
     onPrimary: () -> Unit,
     onSecondary: () -> Unit,
     onIntegration: () -> Unit,
+    onRemoteToggle: () -> Unit,
+    onRemoteCopy: () -> Unit,
+    onRemoteRotate: () -> Unit,
 ) {
     val tool = OptionalEnvironment.magpie
     MiuixPage(title = "设置", onBack = onBack) { padding ->
@@ -371,6 +473,30 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
                 SecondaryButton(state.integration.button, onIntegration, enabled = state.integration.buttonEnabled)
             }
+            SectionTitle("Magpie 远程访问 · 仅 Tailscale")
+            Card(
+                Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                StatusLine(state.remote.status, toneColor(state.remote.tone))
+                if (state.remote.busy) { Spacer(Modifier.height(8.dp)); ProgressLine(null) }
+                state.remote.urlMasked?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text("远程入口（密钥已遮蔽）：$it", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurface)
+                }
+                if (state.remote.notice.isNotBlank()) { Spacer(Modifier.height(5.dp)); StatusLine(state.remote.notice) }
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(state.remote.button, onRemoteToggle, enabled = state.remote.canToggle)
+                if (state.remote.enabled) {
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("复制 Magpie 远程链接", onRemoteCopy, enabled = state.remote.canCopy)
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("重置远程密钥", onRemoteRotate, enabled = state.remote.canRotate)
+                }
+                Spacer(Modifier.height(8.dp))
+                StatusLine("仅绑定 tailscale0 的 100.64/10 IPv4:3091，经专用回环 TCP 中继到 Magpie 配置网页；不开放 Wi-Fi、FRP、公网或 mDNS。入口由 Tailscale WireGuard 加密，但仍用 HTTP + Magpie 专属网页密钥认证。")
+                StatusLine("远程链接等同 Magpie配置权限，可能修改模型来源并使用已配置额度；只在需要时开启并只发给自己的设备。关闭会立即撤下监听；重置密钥会使旧链接失效，可撤销已外泄凭据。")
+            }
             SectionTitle("安装与安全说明")
             Card(
                 Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
@@ -380,7 +506,7 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 StatusLine("安装不会自动启动；打开配置网页或开启 DSH 接入后，才启动仅绑定 127.0.0.1 的 Magpie 服务。")
                 Spacer(Modifier.height(8.dp))
-                StatusLine("配置页的网页密钥只留在内存与子进程环境，不写入启动器日志或报告；WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。")
+                StatusLine("配置页的专属网页密钥由 AndroidKeyStore 加密保存并只交给 Magpie 子进程与本机复制动作，不写入启动器日志或报告；WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。远程链接仅在用户显式复制后进入系统剪贴板，请勿公开分享。")
             }
         }
     }

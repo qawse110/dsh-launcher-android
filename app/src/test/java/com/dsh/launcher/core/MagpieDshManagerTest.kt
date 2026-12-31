@@ -41,6 +41,7 @@ class MagpieDshManagerTest {
     private fun linkProcess() = FakeMagpieProcess(authenticatedUrl, aliveFromStart = false, exitCode = 0)
 
     @Before fun setUp() {
+        MagpieRemoteAuth.testOverride = "A".repeat(43)
         MagpieWebLauncher.resetForTest()
         ctx.getSharedPreferences("magpie_dsh_integration", Context.MODE_PRIVATE).edit().clear().commit()
         MagpieInstaller.target(ctx).delete()
@@ -48,6 +49,7 @@ class MagpieDshManagerTest {
 
     @After fun tearDown() {
         MagpieWebLauncher.resetForTest()
+        MagpieRemoteAuth.testOverride = null
     }
 
     private fun hooksFor(fake: FakeMagpieProcess, healthy: () -> Boolean = { fake.isAlive }): MagpieWebLauncher.ServiceHooks {

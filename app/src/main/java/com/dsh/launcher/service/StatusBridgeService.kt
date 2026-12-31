@@ -147,6 +147,7 @@ class StatusBridgeService : Service() {
                 }
                 // 局域网访问保活：幂等协调 relay/mDNS；进程重建、Wi-Fi 重连或 Supervisor 拉起后恢复。
                 runCatching { LanAccessRuntime.ensureForCurrentNetwork(this) }
+                runCatching { MagpieRemoteRuntime.ensure(this) }
                 runCatching { FrpRuntime.ensure(this) }
             } catch (t: Throwable) {
                 // ignore transient polling errors

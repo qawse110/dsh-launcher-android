@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.32.3**（versionCode 332；修复 Magpie 配置页认证链接获取，以及手机操控插件缺少 Cordis tools 注入导致未注册 phone_run_code）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.33.0**（versionCode 333；新增 Magpie 配置网页 Tailscale 远程访问，专属密钥 AndroidKeyStore 加密保存、默认关闭、可复制链接与重置）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -230,6 +230,14 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
 
+
+## v4.33.0 Magpie 配置网页 Tailscale 远程访问（versionCode 333）
+
+- **范围**：用户确认首版仅开放 Tailscale，本机启动器生成并安全保存专属随机网页密钥，仅由用户显式复制远程链接。默认关闭，不开放 Wi-Fi/FRP/公网/mDNS。
+- **凭据**：[MagpieRemoteAuth.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteAuth.kt) 生成43字符 URL-safe 随机 key，AndroidKeyStore AES-256-GCM 加密存于 noBackupFilesDir；不存明文/不写日志/不交DSH；可在设置页重置使旧链接与旧会话失效。
+- **运行时**：[MagpieWebLauncher.kt](app/src/main/java/com/dsh/launcher/core/MagpieWebLauncher.kt) 使用持久 key，远程模式向官方 Magpie 注入 MAGPIE_WEB_URL 反向代理地址；[MagpieRemoteRuntime.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteRuntime.kt) 默认关闭，仅选在线 tailscale0 IPv4，在 100.x:3091 启动专用原样 TCP 中继到 Magpie 回环网页端口，上游 gateway 仍仅回环。关闭立即撤下监听并恢复本机模式；Tailscale离线不退回其它网卡；重置先撤监听并轮换key/重启自有Magpie。StatusBridge周期确保，设置页可开关、遮蔽显示入口、显式复制完整链接、确认重置。
+- **安全边界**：入口 HTTP 由 Tailscale WireGuard 加密传输；持有链接等同持有 Magpie 配置权限，可改模型来源/使用额度。只发给自己的设备、不要公开粘贴。Wi-Fi/LAN/FRP 不转发 Magpie网页；远程入口与 DSH 的账号/cookie 独立。
+- **当前验证**：全量现有342项测试通过；真实 Magpie0.1.8105帮助确认支持持久MAGPIE_WEB_URL反向代理与web link key。AndroidKeyStore真实加密读写、远端经Tailscale登录/静态资源/API/WebSocket、Host/Origin校验、关闭/重置失效等需安装新官方包后真机实测，详见后续发布记录；未实测前不宣称远程已可用。
 
 ## v4.32.3 Magpie 配置页认证链接与手机操控插件注入修复（versionCode 332）
 
