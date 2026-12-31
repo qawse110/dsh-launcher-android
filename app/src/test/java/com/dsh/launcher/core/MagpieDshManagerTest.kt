@@ -36,7 +36,9 @@ class MagpieDshManagerTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val gatewayPort = 45555
     private val webPort = 43210
-    private val readyLine = "Magpie ready at http://127.0.0.1:$webPort/?token=unit-test-only"
+    private val readyLine = "Magpie ready at http://127.0.0.1:$webPort/"
+    private val authenticatedUrl = "http://127.0.0.1:$webPort/?k=unit-test-only-secret"
+    private fun linkProcess() = FakeMagpieProcess(authenticatedUrl, aliveFromStart = false, exitCode = 0)
 
     @Before fun setUp() {
         MagpieWebLauncher.resetForTest()
@@ -55,6 +57,7 @@ class MagpieDshManagerTest {
             installedBinary = { fakeBin },
             gatewayPort = { gatewayPort },
             startProcess = { _, _, _ -> serving = true; fake },
+            runLink = { _, _, _ -> linkProcess() },
             // 启动前端口没有该服务；只有钩子真正交付假进程后健康结果才为真。
             gatewayHealthy = { serving && healthy() },
             loopbackOpen = { it == webPort },
@@ -64,6 +67,7 @@ class MagpieDshManagerTest {
 
     @Test fun `同一健康会话被保活与配置网页复用且只启动一次`() {
         val calls = CopyOnWriteArrayList<Triple<List<String>, File, Map<String, String>>>()
+        val linkCalls = CopyOnWriteArrayList<Triple<List<String>, File, Map<String, String>>>()
         val started = CopyOnWriteArrayList<FakeMagpieProcess>()
         val fakeBin = File(ctx.cacheDir, "fake-magpie")
         MagpieWebLauncher.testHooks = MagpieWebLauncher.ServiceHooks(
@@ -72,6 +76,7 @@ class MagpieDshManagerTest {
                 calls += Triple(command, home, env)
                 FakeMagpieProcess(readyLine).also { started += it }
             },
+            runLink = { command, home, env -> linkCalls += Triple(command, home, env); linkProcess() },
             gatewayHealthy = { started.lastOrNull()?.isAlive == true },
             loopbackOpen = { it == webPort }, freePort = { webPort },
         )
@@ -79,16 +84,42 @@ class MagpieDshManagerTest {
         val reopened = MagpieWebLauncher.open(ctx).getOrThrow()
         val second = MagpieWebLauncher.ensureGateway(ctx, keepForDsh = true)
         assertTrue(first.running); assertTrue(first.owned); assertEquals(gatewayPort, first.port)
-        assertTrue(reopened.reused); assertEquals(webPort, reopened.port)
+        assertTrue(reopened.reused); assertEquals(webPort, reopened.port); assertEquals(authenticatedUrl, reopened.url); assertEquals(authenticatedUrl, MagpieWebLauncher.currentUrl())
         assertTrue(second.running); assertTrue(second.owned); assertEquals(gatewayPort, second.port)
-        assertEquals(1, started.size); assertEquals(1, calls.size)
+        assertEquals(1, started.size); assertEquals(1, calls.size); assertEquals("复用健康会话不重复执行 web link", 1, linkCalls.size)
         val (command, home, env) = calls.single()
+        val (linkCommand, linkHome, linkEnv) = linkCalls.single()
+        assertEquals(listOf(fakeBin.absolutePath, "web", "link", "--addr", "127.0.0.1:$webPort"), linkCommand)
+        assertEquals(home, linkHome); assertEquals(env["MAGPIE_WEB_KEY"], linkEnv["MAGPIE_WEB_KEY"]); assertEquals("1", linkEnv["NO_COLOR"])
         assertEquals(listOf(fakeBin.absolutePath, "web", "--no-open", "--addr", "127.0.0.1:$webPort"), command)
         assertEquals(TermuxRuntime.home(ctx), home)
         assertEquals("1", env["NO_COLOR"])
         assertTrue((env["MAGPIE_WEB_KEY"] ?: "").length >= 40)
         assertEquals(File(ctx.filesDir, ".dsh").absolutePath, env["DSH_HOME"])
         assertTrue(started.single().isAlive)
+    }
+
+    @Test fun webLinkFailureRejectsKeylessAndRedactsError() {
+        val binary = File(ctx.cacheDir, "fake-magpie")
+        val webFake = FakeMagpieProcess(readyLine)
+        var serving = false
+        val fakeSecret = "fake-link-secret-must-not-leak-0123456789"
+        MagpieWebLauncher.testHooks = MagpieWebLauncher.ServiceHooks(
+            installedBinary = { binary }, gatewayPort = { gatewayPort },
+            startProcess = { _, _, _ -> serving = true; webFake },
+            runLink = { _, _, _ -> FakeMagpieProcess("diagnostic http://127.0.0.1:$webPort/?k=$fakeSecret\n", aliveFromStart = false, exitCode = 2) },
+            gatewayHealthy = { serving && webFake.isAlive }, loopbackOpen = { it == webPort }, freePort = { webPort },
+        )
+        // 先启动健康网关（DSH 接入可用）；网页 link 失败不能销毁进程或让网关状态失败。
+        val gateway = MagpieWebLauncher.ensureGateway(ctx, keepForDsh = true)
+        assertTrue(gateway.running); assertTrue(gateway.owned)
+        val opened = MagpieWebLauncher.open(ctx)
+        val detail = opened.exceptionOrNull()?.message.orEmpty()
+        assertTrue("打开失败应脱敏", detail.contains("无法取得带认证的本机链接") && detail.contains("exit=2"))
+        assertFalse(detail.contains(fakeSecret)); assertFalse(detail.contains("http://")); assertFalse(detail.contains("key="))
+        assertTrue("link失败不得杀网关进程", webFake.isAlive); assertEquals(0, webFake.destroyCalls.get())
+        assertNull("未认证的裸URL不得作为配置页地址", MagpieWebLauncher.currentUrl())
+        assertTrue(MagpieWebLauncher.snapshot().running); assertTrue(MagpieWebLauncher.snapshot().owned)
     }
 
     @Test fun `显式停止只结束自有进程_外部Magpie在停止接口后保持健康`() {
@@ -149,6 +180,7 @@ class MagpieDshManagerTest {
                 // 首次成功；随后每个重试只得到立即退出的进程。
                 FakeMagpieProcess(readyLine, aliveFromStart = attempts.isEmpty()).also { attempts += it }
             },
+            runLink = { _, _, _ -> linkProcess() },
             gatewayHealthy = { attempts.any { it.isAlive } }, loopbackOpen = { it == webPort },
             freePort = { webPort }, retryDelaysMs = longArrayOf(15L, 15L, 15L),
         )
@@ -217,9 +249,9 @@ class MagpieDshManagerTest {
 }
 
 /** 假子进程只模拟存活、输出就绪行、退出和销毁；不会执行命令或触碰真实服务。 */
-private class FakeMagpieProcess(readyUrl: String, aliveFromStart: Boolean = true) : Process() {
+private class FakeMagpieProcess(readyUrl: String, aliveFromStart: Boolean = true, exitCode: Int = if (aliveFromStart) 0 else 1) : Process() {
     @Volatile private var alive = aliveFromStart
-    @Volatile private var code = if (aliveFromStart) 0 else 1
+    @Volatile private var code = exitCode
     private val died = CountDownLatch(if (aliveFromStart) 1 else 0)
     private val ready = (readyUrl + "\n").toByteArray()
     val destroyCalls = AtomicInteger(0)

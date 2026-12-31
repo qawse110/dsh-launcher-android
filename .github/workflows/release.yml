@@ -62,9 +62,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 修复 v4.32.1 仍未解决的 SUI 实际验证/命令超时：进一步核对官方 ShizukuRemoteProcess 字节码发现它继承的 Java Process.waitFor(timeout,unit) 不可用，父类默认实现会立即返回/异常，并非真正等待；因此 v4.32.1 延长探测定时器并不会生效。v4.32.2 新增 ShizukuGateway.awaitProcess：SUI 进程显式调用 waitForTimeout，Root 普通 Process 仍用标准 waitFor；实际只读验证命令 id -u 等待45秒，验证成功缓存60秒，特权 shell 共用同一正确等待逻辑，失败仍销毁并返回明确原因
-          - 本版保留 v4.32.0/v4.32.1 全部内容：插件页后续安装首装未选/失败/卸载的19项可选预装插件及最新版解析（仅放开 pnpm 发布冷却期，其余保护保持）；ShizukuProvider/SUI授权状态修复、Root首次授权等待60秒与进程重建自动重验；横屏桌宠尺寸与物理贴边候选几何修复。v4.32.0 与 v4.32.1 标签/资产不动，由本补丁修复
-          - 验证与边界：54 个测试类、339 项 JVM/Robolectric 测试全部通过（0 失败/错误/跳过）。官方 v4.32.0 真机已实测 Root 已授权并验证及进程重建自动重验成功；SUI 注入后 provider 自动初始化、请求弹出原生选择、用户授权后状态转系统已授权，但旧版等待实现错误导致超时。v4.32.2 的 waitForTimeout 修复与最终 Ready/实际特权命令结果在后续真机复测及 README 记录中确认；横屏桌宠窗口仍待反馈复核
+          - 修复 Magpie 配置页显示 Sign in 但没有可用密码：为 Magpie 子进程生成并注入随机网页密钥后，启动日志故意不含 key，v4.32.3 改用同环境的官方 magpie web link --addr 取得带认证链接，按 Magpie 0.1.8105 实测输出?k=解析，只接受本次回环端口/合法key；链接仅存进程内存，不写日志或磁盘。link失败只阻止打开配置页并返回脱敏错误，不销毁健康网关或不回归DSH接入
+          - 修复手机操控插件无法加载注册 phone_run_code：真机 DSH 日志报 cannot get property "tools" without inject，插件已增加 Cordis export const inject = ['tools']；内部 Shizuku/SUI 与 Root 后端授权、逐条原生确认边界不变
+          - 本版保留 v4.32.0-v4.32.2 全部已发布改进：插件页后续安装可选预装插件与最新版解析、ShizukuProvider/SUI授权状态和 waitForTimeout 实际验证、Root等待60秒/重验、Tailscale LAN通道；横屏桌宠候选几何仍待真机反馈
+          - 验证：54个测试类、342项 JVM/Robolectric 测试全部通过（0失败/错误/跳过）；真实 Magpie 0.1.8105 隔离CLI探测确认 link退出0且携带?k=认证参数。正式发布 APK 由 CI 发布签名重建，安装后最终真实配置页/部分用户数据验证见 README 发布记录
+
 
 
 

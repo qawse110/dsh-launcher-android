@@ -30,6 +30,7 @@ class ControlPluginContractTest {
         assertTrue(manager.contains("\"dsh-android-control\""))
         val index = asset("lib/index.js")
         assertTrue(index.contains("name: 'phone_run_code'"))
+        assertTrue("Cordis tools service injection missing", index.contains("export const inject = ['tools']"))
         assertTrue(index.contains("ctx.tools.register(tool)"))
         assertTrue(index.contains("phone_run_code"))
         // No control password/token is hardcoded into plugin assets.

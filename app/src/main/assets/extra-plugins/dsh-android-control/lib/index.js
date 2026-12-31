@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 
 export const name = 'dsh-android-control'
+// Cordis 必须显式声明 tools 服务依赖，才能在 apply(ctx) 中访问 ctx.tools；否则插件加载报 without inject。
+export const inject = ['tools']
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FILES_DIR = path.resolve(HERE, '../../..')
 const BRIDGE_FILE = path.join(FILES_DIR, '.control-bridge.json')

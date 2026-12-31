@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.32.2**（versionCode 331；修复 ShizukuRemoteProcess 未覆写 Process.waitFor(timeout) 导致 SUI 验证/命令立即失败的根因，改用 waitForTimeout；保留 v4.32.0 的插件页后续安装、Shizuku/SUI/Root 改进与横屏桌宠几何候选）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.32.3**（versionCode 332；修复 Magpie 配置页认证链接获取，以及手机操控插件缺少 Cordis tools 注入导致未注册 phone_run_code）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -231,6 +231,14 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 
 
 
+## v4.32.3 Magpie 配置页认证链接与手机操控插件注入修复（versionCode 332）
+
+- **现象与根因**：v4.32.2 打开 Magpie 配置网页显示 Sign in 但没有可输入/可得的密码。MagpieWebLauncher 本已生成随机 MAGPIE_WEB_KEY 注入子进程，却又把 magpie web 启动日志中的 URL 作为 WebView 地址。真机已安装的 Magpie 0.1.8105 官方帮助说明：MAGPIE_WEB_KEY 可保持登录，但设置后日志不会打印 key；要取得带 key 的链接须运行 `magpie web link --addr host:port`。所以旧版加载的是无认证 URL，不是密码丢失或用户配置错误。
+- **修复**：[MagpieWebLauncher.kt](app/src/main/java/com/dsh/launcher/core/MagpieWebLauncher.kt) 仍保留随机 key、仅回环服务和健康检查；启动只发布健康网关 Session，`ensureGateway`/DSH 接入不依赖网页 link 是否成功。打开配置页时在内存中执行同一 Magpie CLI 的 `web link --addr 127.0.0.1:<本次端口>`，使用同一 HOME/PATH/MAGPIE_WEB_KEY 环境，5秒超时/16KiB输出上限。用隔离 root HOME＋合成 MAGPIE_WEB_KEY 对已安装 Magpie 0.1.8105 实测：`web link` 退出0，输出官方认证 URL 使用单字母查询参数 **k**（不是 key），并核对了 host/port/query 名与 key 存在；测试只打印布尔分类，未输出真 key，临时目录已清。解析器按此真实格式只接受 http、127.0.0.1/localhost、本次端口、合法且长度≥16的 `k` 参数；裸启动日志 URL、外域、其他端口、https、错误参数/key均拒绝。link失败/超时/异常时只返回固定脱敏原因，绝不回显 stdout/stderr、URL query 或 key，**不销毁已健康 Magpie 网关进程**，不把裸 URL 作为 currentUrl；下次打开可重试。认证 URL 仅存同进程内存，沿用 currentUrl 加载 WebView，不写 prefs/文件/Intent/日志；离开页面仍清理本轮 cookie/storage。复用健康会话返回同一认证 URL而不重复运行 link。
+- **测试**：全量 `./gradlew :app:testDebugUnitTest :app:assembleDebug`（本机可用 JDK17；原临时JDK21目录已被清理，未重新下载）**BUILD SUCCESSFUL**：**54个测试类 / 342 tests / 0 failures / 0 errors / 0 skipped**。`MagpieWebLogicTest` 8项（接受 `?k=` 回环URL、拒绝裸URL/错误参数/short或非法key/外域/错端口/https），`MagpieDshManagerTest` 8项（假进程验证 link 使用同端口与同 key 环境、复用不重复调用；link非零退出带敏感URL时网关保持 running/owned/进程存活，错误脱敏且裸URL不进入currentUrl）。包含随后手机操控插件 inject 修复的最终本地Debug APK **92,798,735 bytes**，SHA-256 `af2c8a2fe3d4192ec55404eb9dc36b9ef9236ea0cc3d66cf35a557086bae61a0`，versionCode332/4.32.3。
+- **验证边界**：当前连接机仍运行官方 v4.32.2，本修复是本地v4.32.3候选，尚未生成新官方签名包做端到端 WebView 登录后界面实测；须安装新包后确认配置页直接进入已认证 Magpie 页面、不再出现 Sign in，并核对 DSH 接入与仅回环监听不回归。未要求用户提供/记住临时密码，未关闭或绕过 Magpie 鉴权。
+
+- **手机操控插件加载修复（2026-12-31真机日志）**：官方 v4.32.2 的 DSH web.log 实际显示 `dsh-android-control (@dsh-external/dsh-android-control): Error: cannot get property "tools" without inject at apply (lib/index.js:138)`，所以插件虽已装配却无法注册 `phone_run_code`。根因是 [index.js](app/src/main/assets/extra-plugins/dsh-android-control/lib/index.js) 直接访问 ctx.tools 却未声明 Cordis 服务依赖。已加入 `export const inject = ['tools']`；Node导入核实导出 `name=dsh-android-control`、`inject=['tools']`、`apply=function`；ControlPluginContractTest 增加回归断言。修复已进入本地v4.32.3资产，尚未生成新官方签名包在真实DSH进程复测工具列表；真实运行证据仍是旧v4.32.2的上述失败日志。
 ## v4.32.2 SUI 远程进程等待方式根因修复（versionCode 331）
 
 - **v4.32.1 实测仍失败且不能只说成45秒不够**：官方 v4.32.1（330）在803SH从v4.32.0保留数据/UID10274升级后，Root仍自动重验成功；SUI授权仍在但实际探测不到4秒就显示「执行超时已终止」。核对 `rikka.shizuku.ShizukuRemoteProcess` 字节码：类只实现无超时 `waitFor()` 与自有 `boolean waitForTimeout(long,TimeUnit)`，没有覆写 Java `Process.waitFor(timeout,unit)`；原 `ShizukuGateway.runRaw` 与 `DeviceControlService.runPrivilegedRaw` 调用继承的默认实现会立即返回/异常，不会真正等满定时器，因此仅延长4s→45s无效。

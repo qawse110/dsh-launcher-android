@@ -2,6 +2,7 @@ package com.dsh.launcher.core
 
 import android.content.Context
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
@@ -14,6 +15,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -28,6 +30,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object MagpieWebLauncher {
     private const val START_TIMEOUT_SEC = 20L
+    private const val LINK_TIMEOUT_MS = 5_000L
+    private const val LINK_OUTPUT_LIMIT = 16 * 1024
     private val WATCH_RETRY_DELAYS_MS = longArrayOf(500L, 1_500L, 4_000L)
     private val keyRandom = SecureRandom()
 
@@ -44,6 +48,7 @@ object MagpieWebLauncher {
         val installedBinary: ((Context) -> File?)? = null,
         val gatewayPort: ((Context) -> Int?)? = null,
         val startProcess: ((List<String>, File, Map<String, String>) -> Process)? = null,
+        val runLink: ((List<String>, File, Map<String, String>) -> Process)? = null,
         val gatewayHealthy: ((Int) -> Boolean)? = null,
         val loopbackOpen: ((Int) -> Boolean)? = null,
         val freePort: (() -> Int)? = null,
@@ -52,7 +57,10 @@ object MagpieWebLauncher {
 
     @Volatile internal var testHooks: ServiceHooks? = null
     @Volatile private var watchToken = 0L
-    private class Session(val process: Process, val url: String, val port: Int, val gatewayPort: Int)
+    private class Session(
+        val process: Process, @Volatile var url: String?, val port: Int, val gatewayPort: Int,
+        val linkBin: File, val linkHome: File, val linkEnv: Map<String, String>,
+    )
 
     @Volatile private var session: Session? = null
     @Volatile private var lastStatus = GatewayStatus(false, false, null, "尚未启动")
@@ -68,7 +76,8 @@ object MagpieWebLauncher {
         val app = ctx.applicationContext
         val current = session
         if (current != null && current.process.isAlive && loopbackOpen(current.port)) {
-            return Result.success(Ready(current.url, current.port, true))
+            val auth = authenticatedUrl(current)
+            return auth.fold({ Result.success(Ready(it, current.port, true)) }, { Result.failure(it) })
         }
         if (current != null && current.process.isAlive) stopLocked("原 Magpie 配置服务无响应，已停止")
         session = null
@@ -78,7 +87,12 @@ object MagpieWebLauncher {
         repeat(3) {
             val port = nextFreePort()
             val result = startAttempt(app, bin, port)
-            if (result.isSuccess) return result
+            if (result.isSuccess) {
+                // 服务已健康就绪后只为配置页取得认证链接；取得失败保留网关（DSH 接入不因网页链接失败而中断），但不开 Sign in 页面。
+                val active = session ?: return Result.failure(IOException("Magpie 本地服务状态丢失，请重试"))
+                val auth = authenticatedUrl(active)
+                return auth.fold({ Result.success(Ready(it, active.port, false)) }, { Result.failure(it) })
+            }
             lastError = result.exceptionOrNull() ?: lastError
         }
         val msg = "无法启动 Magpie 配置服务：${lastError.message ?: lastError.javaClass.simpleName}"
@@ -243,7 +257,8 @@ object MagpieWebLauncher {
                    else if (process.isAlive) "等待本地服务超时" else "Magpie 进程已退出（exit=${runCatching { process.exitValue() }.getOrNull() ?: "?"}）"
             return Result.failure(IOException(detail.take(300)))
         }
-        val ready = Session(process, url, port, gwPort)
+        // 启动日志 URL 在设置 MAGPIE_WEB_KEY 后不含 key；这里只发布健康网关会话，配置页打开时再单独解析认证链接。
+        val ready = Session(process, null, port, gwPort, bin, home, LinkedHashMap(childEnv))
         session = ready
         lastStatus = GatewayStatus(true, true, gwPort, "本地网关运行中")
         armExitWatcher(ctx, process)
@@ -339,6 +354,82 @@ object MagpieWebLauncher {
     } catch (_: Throwable) { false }
 
     /** 从一行输出中只提取本例已知回环端口的 URL；返回值可能含登录凭据，只能留内存。 */
+    private fun linkCommand(bin: File, port: Int): List<String> = listOf(bin.absolutePath, "web", "link", "--addr", "127.0.0.1:$port")
+
+    /** 只补齐当前会话缺失的认证链接；失败绝不销毁已健康进程或清除网关会话。 */
+    private fun authenticatedUrl(current: Session): Result<String> {
+        current.url?.let { return Result.success(it) }
+        val resolved = fetchAuthenticatedUrl(current.linkBin, current.linkHome, current.port, current.linkEnv)
+        resolved.onSuccess { current.url = it }
+        return resolved
+    }
+
+    /**
+     * 用官方 magpie web link 取得带认证 key 的地址；子进程必须继承同一次启动的 HOME/PATH/MAGPIE_WEB_KEY。
+     * 此函数及其异常绝不包含命令输出或 URL query；返回值只在 MagpieWebLauncher 内存会话中保存。
+     */
+    private fun fetchAuthenticatedUrl(bin: File, home: File, port: Int, env: Map<String, String>): Result<String> {
+        val command = linkCommand(bin, port)
+        val process = try {
+            val runner = testHooks?.runLink
+            if (runner != null) runner(command, home, LinkedHashMap(env))
+            else {
+                val pb = ProcessBuilder(command).directory(home)
+                pb.environment().clear(); pb.environment().putAll(env)
+                pb.redirectErrorStream(true).start()
+            }
+        } catch (_: Throwable) {
+            return Result.failure(IOException("Magpie 配置页已启动，但无法运行官方 web link 命令，请重试；若仍失败请更新 Magpie"))
+        }
+        val captured = ByteArrayOutputStream()
+        val overflow = AtomicBoolean(false)
+        val reader = Thread({
+            try {
+                process.inputStream.use { input ->
+                    val buf = ByteArray(2048)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        if (captured.size() + n > LINK_OUTPUT_LIMIT) overflow.set(true)
+                        else captured.write(buf, 0, n)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }, "magpie-web-link").apply { isDaemon = true; start() }
+        val finished = try { process.waitFor(LINK_TIMEOUT_MS, TimeUnit.MILLISECONDS) } catch (_: Throwable) { false }
+        if (!finished) {
+            runCatching { process.destroyForcibly() }
+            runCatching { reader.join(300) }
+            return Result.failure(IOException("Magpie 配置页已启动，但取得带认证链接超时，请重试；若仍失败请更新 Magpie"))
+        }
+        runCatching { reader.join(500) }
+        val exit = runCatching { process.exitValue() }.getOrDefault(-1)
+        val text = if (!overflow.get() && exit == 0) captured.toString(Charsets.UTF_8.name()) else ""
+        val url = extractAuthenticatedUrl(text, port)
+        return if (url != null) Result.success(url) else Result.failure(IOException("Magpie 配置页已启动，但无法取得带认证的本机链接（exit=$exit），请重试；若仍失败请更新 Magpie"))
+    }
+
+    /**
+     * 只接受官方 link 输出中 http 本机回环、端口精确一致的 URL，并要求非空 k 认证查询参数（真机 Magpie 0.1.8105 格式）。
+     * bare URL（例如设置 MAGPIE_WEB_KEY 后的启动日志）不会被接受；错误绝不回显该字符串。
+     */
+    internal fun extractAuthenticatedUrl(raw: String, port: Int): String? {
+        val clean = stripAnsi(raw)
+        val pattern = Regex("http://(?:127\\.0\\.0\\.1|localhost):" + port + "(?:/[^\\s\"'<>]*)?")
+        for (match in pattern.findAll(clean)) {
+            val candidate = match.value.trimEnd('.', ',', ';', ')', ']', '}')
+            if (candidate.any { it.code < 0x20 || it.code > 0x7e }) continue
+            val uri = runCatching { java.net.URI(candidate) }.getOrNull() ?: continue
+            if (!uri.scheme.equals("http", ignoreCase = true) || uri.port != port) continue
+            val host = uri.host?.lowercase() ?: continue
+            if (host != "127.0.0.1" && host != "localhost") continue
+            val query = uri.rawQuery ?: continue
+            // 真机 Magpie 0.1.8105 的官方 web link 使用单字母参数 k 携带认证 key（不是 key=）。
+            val key = query.split('&').firstOrNull { it.startsWith("k=") }?.substringAfter('=') ?: continue
+            if (key.length >= 16 && key.matches(Regex("[A-Za-z0-9._~-]+"))) return candidate
+        }
+        return null
+    }
+
     internal fun extractReadyUrl(rawLine: String, port: Int): String? {
         val clean = stripAnsi(rawLine)
         val pattern = Regex("http://(?:127\\.0\\.0\\.1|localhost):" + port + "(?:/[^\\s\"'<>]*)?")
