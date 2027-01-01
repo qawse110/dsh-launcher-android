@@ -79,7 +79,7 @@ jobs:
           - 复用 Magpie 的本机私有根 CA/AndroidKeyStore 密文身份与 3092 公开引导页；Magpie 与 DSH 任一开启时共享引导，全部关闭后撤下。引导页只含公开证书与步骤，不含 Magpie key、DSH token、配对码或 cookie；远程客户端首次需显式安装并信任根 CA。
           - 局域网访问页显示/复制 DSH Tailscale HTTPS 地址和公开根证书引导地址；HTTPS 代理为 Set-Cookie 补 Secure，仍需通过 DSH 官方配对/登录审批，启动器不读取或复制 DSH 登录 token。信任根 CA 并认证后可把 DSH 安装为独立应用，已安装应用从根路径启动并依赖官方登录会话。
           - 升级注意：Tailscale 的 DSH 地址改为 https://100.x:3090/，旧 HTTP Tailscale 地址不再由启动器提供；Wi-Fi 固定地址仍为 HTTP，不能直接安装。持有 DSH 配对/登录凭据仍等同该入口访问权限，请只在受信 tailnet 与自己的设备使用。
-          - 验证：离线全量 55 套件 / 347 项测试通过，新增 DSH 专用代理、官方 manifest 透传、Secure/HttpOnly/SameSite Cookie、API 跳过与共享引导生命周期测试；正式签名包的真机 DSH 认证/API/WebSocket 与 Chromium 安装条件实测结果见 README 发布记录。
+          - 验证：离线全量 55 套件 / 347 项测试通过，新增 DSH 专用代理、官方 manifest 透传、Secure/HttpOnly/SameSite Cookie、API 跳过与共享引导生命周期测试；803SH 官方签名验证包实测 DSH Tailscale HTTPS/TLS1.3/本机CA、token303与持久Secure Cookie、官方192/512/maskable图标、SW与引导；Edge端到端实际WebSocket101与API/EventSource正常、SW activated/controlled、beforeinstallprompt触发、getInstallabilityErrors为空。仍仅Tailscale入口可安装，Wi-Fi HTTP保持兼容；手动安装根CA及实际点击安装菜单未实测，详见README。
 
 
 

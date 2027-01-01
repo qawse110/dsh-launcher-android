@@ -22,6 +22,7 @@ object MagpieRemoteRuntime {
     private var proxy: MagpieRemoteHttpsProxy? = null
     private var relayIp: String? = null
     private var relayUpstream: Int? = null
+    private var relayLeafFp: String? = null
     private var appliedExternal: String? = null
 
     fun enabled(ctx: Context): Boolean = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
@@ -29,7 +30,7 @@ object MagpieRemoteRuntime {
 
     private fun stopRelay() {
         runCatching { proxy?.stop() }
-        proxy = null; relayIp = null; relayUpstream = null
+        proxy = null; relayIp = null; relayUpstream = null; relayLeafFp = null
     }
 
     private fun stopAndRelease() {
@@ -101,7 +102,8 @@ object MagpieRemoteRuntime {
             last = Status(true, false, ts.ipv4, webPort, null, "远程根证书引导端口 " + BOOTSTRAP_PORT + " 无法监听：" + (boot.error ?: "未知错误").take(80))
             return last
         }
-        if (proxy?.isRunning == true && relayIp == ts.ipv4 && relayUpstream == webPort) {
+        val leafFp = MagpieRemoteTls.fingerprint(identity.leafCert)
+        if (proxy?.isRunning == true && relayIp == ts.ipv4 && relayUpstream == webPort && relayLeafFp == leafFp) {
             last = runningStatus(ts.ipv4, webPort)
             return last
         }
@@ -125,7 +127,7 @@ object MagpieRemoteRuntime {
         }
         return try {
             r.start(ts.ipv4, PORT)
-            proxy = r; relayIp = ts.ipv4; relayUpstream = webPort
+            proxy = r; relayIp = ts.ipv4; relayUpstream = webPort; relayLeafFp = leafFp
             last = runningStatus(ts.ipv4, webPort)
             last
         } catch (t: Throwable) {

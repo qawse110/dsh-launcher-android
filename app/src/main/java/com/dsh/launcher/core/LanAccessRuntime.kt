@@ -43,6 +43,7 @@ object LanAccessRuntime {
     private val relay = LanTcpRelay(upstreamPort = LanAccessPolicy.WEB_PORT)
     private var tailscaleProxy: MagpieRemoteHttpsProxy? = null
     private var boundTailscaleIp: String? = null
+    private var boundTailscaleLeafFp: String? = null
     private var tailscaleError: String? = null
     private var mdns: MdnsResponder? = null
     private var boundIp: String? = null
@@ -182,8 +183,9 @@ object LanAccessRuntime {
                 tailscaleError = "DSH 根证书引导端口 ${RemotePwaBootstrapRuntime.PORT} 无法监听：" + (boot.error ?: "未知错误").take(80)
                 return
             }
-            if (tailscaleProxy?.isRunning == true && boundTailscaleIp == tailscale.ipv4) return
-            tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null; tailscaleError = null
+            val leafFp = MagpieRemoteTls.fingerprint(identity.leafCert)
+            if (tailscaleProxy?.isRunning == true && boundTailscaleIp == tailscale.ipv4 && boundTailscaleLeafFp == leafFp) return
+            tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null; boundTailscaleLeafFp = null; tailscaleError = null
             try {
                 val proxy = MagpieRemoteHttpsProxy(
                     upstreamPort = LanAccessPolicy.WEB_PORT,
@@ -194,9 +196,10 @@ object LanAccessRuntime {
                 proxy.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
                 tailscaleProxy = proxy
                 boundTailscaleIp = tailscale.ipv4
+                boundTailscaleLeafFp = leafFp
                 tailscaleError = null
             } catch (t: Throwable) {
-                tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null
+                tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null; boundTailscaleLeafFp = null
                 RemotePwaBootstrapRuntime.update("dsh", null)
                 tailscaleError = "Tailscale 地址 ${tailscale.ipv4}:${LanAccessPolicy.LAN_PORT} 的 DSH HTTPS 无法监听：${t.message ?: t.javaClass.simpleName}"
             }
@@ -236,6 +239,7 @@ object LanAccessRuntime {
         runCatching { tailscaleProxy?.stop() }
         tailscaleProxy = null
         boundTailscaleIp = null
+        boundTailscaleLeafFp = null
         tailscaleError = null
         RemotePwaBootstrapRuntime.update("dsh", null)
     }

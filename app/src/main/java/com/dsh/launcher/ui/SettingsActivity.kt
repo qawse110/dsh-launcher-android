@@ -133,7 +133,7 @@ class SettingsActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 remoteBusy = false
-                remoteNotice = when { st == null -> "操作失败，请重试"; enabling && st.running -> "已开启 HTTPS PWA 入口；首次请先复制根证书引导地址，在远程设备安装并信任根证书后再打开链接。"; enabling -> "未就绪：" + st.detail; else -> "已关闭；Tailscale 远程入口与根证书引导页已撤下。" }
+                remoteNotice = when { st == null -> "操作失败，请重试"; enabling && st.running -> "已开启 HTTPS PWA 入口；首次请先复制根证书引导地址，在远程设备安装并信任根证书后再打开链接。"; enabling -> "未就绪：" + st.detail; else -> "已关闭；Magpie 远程入口已撤下。若 DSH HTTPS/PWA 仍开启，共享根证书引导页会继续保留。" }
                 refreshState()
             }
         }
