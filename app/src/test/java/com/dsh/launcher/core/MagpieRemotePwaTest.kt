@@ -154,7 +154,8 @@ class MagpieRemotePwaTest {
     @Test fun dshProxyAddsOnlyDshServiceWorkerAndSecuresOfficialAuthCookie() {
         val id = MagpieRemoteTls.issue("100.75.56.41")
         val fake = FakeMagpie()
-        val proxy = MagpieRemoteHttpsProxy(fake.port, MagpieRemoteTls.sslContext(id), DshRemotePwaAssets.httpsResources(), DshRemotePwaAssets.INJECT_TAG)
+        val canonical = "100.75.56.41:3090"
+        val proxy = MagpieRemoteHttpsProxy(fake.port, MagpieRemoteTls.sslContext(id), DshRemotePwaAssets.httpsResources(), DshRemotePwaAssets.INJECT_TAG, canonicalAuthority = canonical)
         proxy.start("127.0.0.1", 0)
         try {
             val before = fake.requests.size
@@ -168,6 +169,8 @@ class MagpieRemotePwaTest {
             assertEquals(404, tlsCall(id, proxy, "GET /magpie-pwa-sw.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").code)
             val unauth = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n")
             assertEquals(401, unauth.code); assertFalse(unauth.text.contains("dsh-pwa-register.js"))
+            assertEquals(canonical, fake.requests.last().header("host"))
+            assertEquals("127.0.0.1", fake.requests.last().header("x-forwarded-host"))
             val login = tlsCall(id, proxy, "GET /?token=test-dsh-token HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n")
             assertEquals(303, login.code); assertEquals("./", login.header("location"))
             val cookie = login.header("set-cookie").orEmpty(); assertTrue(cookie.contains("Secure") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Max-Age=2592000")); assertFalse(cookie.contains("test-dsh-token"))
@@ -176,6 +179,9 @@ class MagpieRemotePwaTest {
             val manifest = tlsCall(id, proxy, "GET /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: dsh_session=ok\r\n\r\n")
             assertEquals(200, manifest.code); assertEquals("application/manifest+json", manifest.header("content-type")); assertTrue(manifest.text.contains("DSH Test Manifest")); assertFalse(manifest.text.contains("Magpie 远程"))
             assertEquals("https", fake.requests.last().header("x-forwarded-proto"))
+            wsEcho(id, proxy)
+            assertEquals(canonical, fake.requests.last().header("host"))
+            assertEquals("127.0.0.1", fake.requests.last().header("x-forwarded-host"))
         } finally { proxy.stop(); fake.stop() }
     }
 

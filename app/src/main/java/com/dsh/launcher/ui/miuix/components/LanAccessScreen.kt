@@ -54,6 +54,7 @@ fun LanAccessScreen(
     onCopyFixed: () -> Unit,
     onCopyTailscale: () -> Unit,
     onCopyTailscaleBootstrap: () -> Unit,
+    onCopyOwnerLink: () -> Unit,
 ) {
     MiuixPage(title = "局域网访问", onBack = onBack) { padding ->
         Column(
@@ -141,16 +142,18 @@ fun LanAccessScreen(
                                 SecondaryButton("复制根证书引导地址（首次信任）", onClick = onCopyTailscaleBootstrap, enabled = !state.busy)
                                 Text("首次使用先打开公开引导页安装并信任根证书：$guide", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
+                            SecondaryButton("复制所有者登录链接（含临时令牌）", onClick = onCopyOwnerLink, enabled = !state.busy)
+                            Text("自己的设备要安装并完整使用独立应用：先信任根证书，再在准备安装应用的同一浏览器环境打开所有者登录链接完成登录，然后安装或返回已安装应用图标。链接含临时令牌，等同 DSH 所有者权限；只在显式点击后进入系统剪贴板，请勿公开分享或留在共享剪贴板。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             val relayText = if (!state.enabled) "总开关未开启，尚未监听 Tailscale 入口。" else if (state.tailscaleRelayRunning) "HTTPS PWA 反代仅监听 ${state.tailscaleIp}:3090 · 活动连接 ${state.tailscaleActiveConnections}" else state.tailscaleError ?: "已检测到地址，尚未监听；等待 DSH 就绪或稍后重试。"
                             Text(relayText, style = MiuixTheme.textStyles.body2, color = if (state.tailscaleError != null && state.tailscaleError !in relayText) MiuixTheme.colorScheme.onSurfaceVariantSummary else if (state.tailscaleRelayRunning) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
                         } else {
                             Text("未检测到在线的 Tailscale 专用接口（tailscale0，100.64.0.0/10 IPv4）。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             StatusLine(if (state.enabled) "这不影响 Wi-Fi 局域网。请先登录 Tailscale 并启用 VPN；连接后会自动出现并发布入口。" else "开启局域网访问后，才会随在线 Tailscale 自动发布入口。")
                         }
-                        StatusLine("仅同一 tailnet 且 ACL 允许访问手机此端口的对端可达；仍需 DSH 官方登录与配对审批，启动器不绕过认证。")
+                        StatusLine("仅同一 tailnet 且 ACL 允许访问此端口的对端可达。上方基础 HTTPS 地址用于 DSH 官方配对，配对的 non-owner 会话受 DSH 权限限制，部分共享界面路由会返回 forbidden；这不是 HTTPS 或 Service Worker 故障，启动器不绕过或提升该权限。")
                         StatusLine("此数值 IP:3090 是独立 authority：与 .local、FRP 的 cookie 不通用，需要分别配对；设备重新注册 Tailscale 导致 IP 改变后要用新地址重新配对。不提供 MagicDNS 名称或跨隧道 mDNS。")
-                        StatusLine("Tailscale 段由本机终止 TLS 的 HTTPS 反向代理提供，并向 DSH 官方前端叠加网络直通 Service Worker 以支持安装；仍需先信任本机根 CA、通过 Tailnet ACL 与 DSH 官方配对/登录。Wi-Fi 固定地址保持 HTTP，不等同于 Tailscale HTTPS 入口。")
-                        StatusLine("HTTPS 登录 cookie 由代理补 Secure，沿用 DSH 官方 authority 绑定；已安装 PWA 从根路径启动并依赖该登录会话。关闭总开关会立即撤下 Wi-Fi 与 Tailscale 两路监听。")
+                        StatusLine("Tailscale 段由本机终止 TLS 的 HTTPS 反向代理提供，并向 DSH 官方前端叠加网络直通 Service Worker；代理把回环转发的 Host 固定为当前 Tailscale 权威以避免受信 Host 误拒。仍需信任本机根 CA、通过 Tailnet ACL 与 DSH 认证。Wi-Fi 固定地址保持 HTTP，不等同于 Tailscale HTTPS 入口。")
+                        StatusLine("HTTPS 登录 cookie 由代理补 Secure，沿用 DSH 官方 authority 绑定；已安装 PWA 从根路径启动并依赖该登录会话。普通官方配对会话为 non-owner；所有者登录链接换取的是本机 owner 会话，Cookie 按 DSH 官方期限有效，令牌随 DSH 重启失效。关闭总开关会立即撤下 Wi-Fi 与 Tailscale 两路监听。")
                     }
                 }
                 SectionTitle("安全边界（请先阅读）")
@@ -158,18 +161,20 @@ fun LanAccessScreen(
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("• 传输为明文 HTTP：局域网内的其他设备可能窃听或篡改登录、配对码与会话内容。仅用于你信任的家庭/私有 Wi-Fi；不要在公共 Wi-Fi、共享办公/校园网络或不可信设备旁开启。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         Text("• 启动器只监听 Wi-Fi/热点/以太网选出的一个 RFC1918 私网 IPv4:3090（原样 HTTP 转发），并在总开关开启且检测到在线 tailscale0 时额外只监听其 100.64.0.0/10 IPv4:3090（HTTPS PWA 反代）；不绑定 0.0.0.0、蜂窝或其他 VPN/公网地址。不提供公网转发，请勿在路由器映射端口。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        Text("• 其他设备仍必须通过 DSH 官方认证与配对审批；启动器不绕过认证，不展示/保存 DSH 登录 token、配对码或 cookie。HTTPS 代理只补 TLS、Secure Cookie 标记与 PWA Service Worker/注册脚本，不缓存正文或 API。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Text("• 其他设备仍必须通过 DSH 官方认证与配对审批；启动器不绕过认证，不把 non-owner 配对会话提升为 owner，不保存 cookie/配对码。HTTPS 代理只补 TLS、Secure Cookie、规范化 Host 与 PWA 资源，不缓存正文或 API。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Text("• 所有者登录链接仅用于自己的受信设备：临时令牌只从当前 DSH 日志读入内存，经用户显式点击才写入系统剪贴板；不写入启动器日志、偏好或文件，不出现在普通界面。链接持有者等同 DSH 所有者，可访问工作区、文件、终端与已配置凭据，请勿公开粘贴；使用后可在系统剪贴板中清除。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         Text("• 路由器开启 AP 隔离、屏蔽组播或设备间互通会令固定域名不可达；Windows DNS Client 可用 Resolve-DnsName 解析，但 Edge/Chrome 与 Android Chrome 等浏览器未必使用 mDNS，可能仍需备用 IP 或使用 FRP 远程访问。当前备用 IP 尚未加入 DSH trusted-host，仅作诊断显示。", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
-                SectionTitle("使用官方远程连接配对")
+                SectionTitle("使用官方远程连接配对（受限设备）")
                 GroupCard {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         StepLine("1", "同一 Wi-Fi 设备用浏览器打开固定 HTTP 地址；Tailscale 设备需先打开根证书引导地址信任本机 CA，再打开上面的 HTTPS 地址（不要用备用 IP 做长期配对）。")
                         StepLine("2", "对方登录页点“Pair this device / 配对”，记录页面显示的一次性配对码与倒计时。")
                         StepLine("3", "在这台手机已登录的 DSH Web 打开“设置 → Remote connection / 远程连接”，核对配对码并批准。")
-                        StepLine("4", "对方会自动登录；以后直接打开对应固定地址或 HTTPS 地址即可。在信任 HTTPS 后浏览器可安装 DSH 应用；配对有效期、设备列表和撤销都在 DSH 的远程连接页面管理。")
-                        StatusLine("如果手机当前不在已登录的 DSH Web，请先返回本机 DSH 正常进入；启动器不代替 DSH 确认配对码。")
+                        StepLine("4", "对方会自动登录；以后直接打开对应固定地址或 HTTPS 地址即可。官方配对是受限 non-owner 会话，部分共享界面可能提示 forbidden；不要把它当作所有者会话。")
+                        StatusLine("如手机当前不在已登录的 DSH Web，请先返回本机 DSH 正常进入；启动器不代替 DSH 确认配对码。配对有效期、设备列表和撤销仍在 DSH 的远程连接页面管理。")
+                        StatusLine("自己的受信设备安装完整 PWA：信任根证书 → 显式复制并用同一目标浏览器环境打开所有者登录链接 → 确认正常进入 DeepSeek Harness → 安装应用/从已安装图标启动。若权限仍不足，检查是否只打开了基础 HTTPS 地址而用了普通配对。")
                     }
                 }
             } else {
@@ -185,7 +190,7 @@ fun LanAccessScreen(
             MiuixConfirmDialog(
                 show = state.showEnableConfirm,
                 title = "开启局域网访问？",
-                message = "开启后，同一 Wi-Fi 的其他设备可访问固定地址 http://<固定主机名>.local:3090/；若检测到在线 Tailscale，还会向同一 tailnet 发布 https://<Tailscale IP>:3090/ 的 HTTPS PWA 入口，并在 Tailscale IP:3092 提供只含公开根证书与指引的引导页。各入口仍需 DSH 官方登录与配对（cookie 不通用）。\n\n请注意：Wi-Fi 段仍是明文 HTTP，登录/配对/会话内容可能被局域网内其他设备窃听；Tailscale HTTPS 入口使用本机生成的私有根 CA，远程客户端首次必须显式安装并信任该根证书，之后仍需通过 Tailnet ACL 与 DSH 官方认证。仅在受信 Wi-Fi 与 tailnet 使用。\n\n若 DSH 正在运行，本机 web 会短暂重启以加载官方局域网/Tailscale 参数。",
+                message = "开启后，同一 Wi-Fi 的其他设备可访问固定地址 http://<固定主机名>.local:3090/；若检测到在线 Tailscale，还会向同一 tailnet 发布 https://<Tailscale IP>:3090/ 的 HTTPS PWA 入口，并在 Tailscale IP:3092 提供只含公开根证书与指引的引导页。官方配对是受限 non-owner 会话；自己的设备可在后续显式复制含临时令牌的所有者登录链接，以获得完整 DSH 所有者权限，链接不得公开分享。\n\n请注意：Wi-Fi 段仍是明文 HTTP，登录/配对/会话内容可能被局域网内其他设备窃听；Tailscale HTTPS 入口使用本机生成的私有根 CA，远程客户端首次必须显式安装并信任该根证书，之后仍需通过 Tailnet ACL 与 DSH 认证。仅在受信 Wi-Fi 与 tailnet 使用。\n\n若 DSH 正在运行，本机 web 会短暂重启以加载官方局域网/Tailscale 参数。",
                 confirmText = "我了解风险，开启",
                 dismissText = "取消",
                 danger = true,

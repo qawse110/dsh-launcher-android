@@ -34,8 +34,13 @@ class MagpieRemoteHttpsProxy(
     private val sslContext: SSLContext,
     private val resources: Map<String, RemotePwaResource>,
     private val injectedHtmlTag: String? = null,
+    /** DSH 等上游需要固定可信 authority 时，仅在回环转发层规范化 Host；null 保持原始 Host。 */
+    private val canonicalAuthority: String? = null,
     private val maxConnections: Int = 64,
 ) {
+    init {
+        require(canonicalAuthority == null || Regex("^[A-Za-z0-9.\\[\\]:-]+$").matches(canonicalAuthority)) { "invalid canonical authority" }
+    }
     @Volatile private var running = false
     private var serverSocket: SSLServerSocket? = null
     private var acceptThread: Thread? = null
@@ -162,15 +167,21 @@ class MagpieRemoteHttpsProxy(
         val upgrade = req.isWebSocket
         val skip = setOf("connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "upgrade", "te", "trailer", "expect")
         val forceIdentity = req.method == "GET" && (req.path == "/" || req.header("accept").orEmpty().contains("text/html", ignoreCase = true))
+        val canonical = canonicalAuthority
         for (h in req.headers) {
             val n = h.name.lowercase(Locale.ROOT)
             if (n in skip || n in tokens || n == "x-forwarded-proto") continue
+            if (canonical != null && (n == "host" || n == "x-forwarded-host")) continue
             if (!upgrade && n == "transfer-encoding" && !h.value.contains("chunked", ignoreCase = true)) continue
             if (forceIdentity && n == "accept-encoding") continue
             if (req.header("transfer-encoding")?.contains("chunked", ignoreCase = true) == true && n == "content-length") continue
             sb.append(h.name).append(": ").append(h.value).append("\r\n")
         }
         if (forceIdentity) sb.append("Accept-Encoding: identity\r\n")
+        if (canonical != null) {
+            sb.append("X-Forwarded-Host: ").append(req.header("host") ?: "").append("\r\n")
+            sb.append("Host: ").append(canonical).append("\r\n")
+        }
         sb.append("X-Forwarded-Proto: https\r\n")
         if (upgrade) {
             sb.append("Connection: Upgrade\r\nUpgrade: ").append(req.header("upgrade") ?: "websocket").append("\r\n")

@@ -694,21 +694,27 @@ object DshFlow {
         }
     }
 
+    /** 仅从内存日志文本提取最后一次公告的 launch token；不输出日志原文或 token。 */
+    internal fun extractWebLaunchToken(log: String): String? {
+        val marker = "/?token="
+        val idx = log.lastIndexOf(marker)
+        if (idx < 0) return null
+        val token = log.substring(idx + marker.length).take(128).takeWhile {
+            it.isLetterOrDigit() || it == '-' || it == '_' || it == '='
+        }
+        return token.takeIf { it.isNotEmpty() }
+    }
+
+    /** 读取当前回环 web 进程公告的临时 token；失败返回 null，不把敏感异常文本抛给调用方。 */
+    internal fun currentWebLaunchToken(ctx: Context): String? = try {
+        extractWebLaunchToken(File(FileLog.dir(ctx), WEB_LOG).readText())
+    } catch (_: Throwable) { null }
+
     /** 新版 Web 进程每次启动生成临时 token，入口 URL 会写入 web.log；供 WebView 首次认证换 cookie。 */
     fun webEntryUrl(ctx: Context): String {
         val base = "http://127.0.0.1:$WEB_PORT"
-        val marker = "/?token="
-        return try {
-            val log = File(FileLog.dir(ctx), WEB_LOG).readText()
-            // 取最后一次公告：进程重启后旧 token 失效。
-            val idx = log.lastIndexOf(marker)
-            if (idx < 0) base else {
-                val token = log.substring(idx + marker.length).takeWhile {
-                    it.isLetterOrDigit() || it == '-' || it == '_' || it == '='
-                }
-                if (token.isEmpty()) base else base + marker + token
-            }
-        } catch (_: Throwable) { base }
+        val token = currentWebLaunchToken(ctx) ?: return base
+        return "$base/?token=$token"
     }
 
     /** 串行重启回环 DSH 以应用最新发布参数；LAN 与 FRP 都不能绕过同一启动闸门。 */

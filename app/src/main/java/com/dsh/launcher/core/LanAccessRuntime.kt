@@ -114,6 +114,19 @@ object LanAccessRuntime {
         )
     }
 
+    /** 仅用于显式复制到自己的受信 Tailscale 设备的临时所有者登录链接；不得记录、持久化或放进 UI state。 */
+    fun remoteOwnerLink(ctx: Context): String? {
+        val st = status(ctx.applicationContext)
+        if (!st.tailscaleReady || st.tailscaleIp == null) return null
+        val token = DshFlow.currentWebLaunchToken(ctx.applicationContext) ?: return null
+        return composeOwnerLink(st.tailscaleUrl, token)
+    }
+
+    internal fun composeOwnerLink(baseUrl: String?, token: String?): String? {
+        if (baseUrl.isNullOrBlank() || token.isNullOrBlank() || !baseUrl.startsWith("https://")) return null
+        return baseUrl.trimEnd('/') + "/?token=" + token
+    }
+
     /** 幂等协调：仅在 enabled 且 DSH 已运行且存在可用私网 IP 时绑定 relay + mDNS。 */
     @Synchronized
     fun ensureForCurrentNetwork(ctx: Context) {
@@ -192,6 +205,7 @@ object LanAccessRuntime {
                     sslContext = MagpieRemoteTls.sslContext(identity),
                     resources = DshRemotePwaAssets.httpsResources(),
                     injectedHtmlTag = DshRemotePwaAssets.INJECT_TAG,
+                    canonicalAuthority = tailscale.ipv4 + ":" + LanAccessPolicy.LAN_PORT,
                 )
                 proxy.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
                 tailscaleProxy = proxy

@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.35.0**（versionCode 335；DSH 的 Tailscale 入口也升级为 HTTPS 可安装 PWA：复用本机私有根 CA、官方 DSH manifest/图标、网络直通 Service Worker；Wi-Fi 固定 HTTP 入口保持兼容）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.36.0**（versionCode 336；修复安装后的 DSH PWA 只显示 forbidden：区分官方配对 non-owner 与自有设备 owner 会话，LAN 页可显式复制含临时令牌的所有者 HTTPS 登录链接；DSH 反代规范化 Host，不绕过 DSH 认证）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -230,6 +230,16 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
 
+
+## v4.36.0 修复已安装 DSH PWA 出现 forbidden / 无法启动（versionCode 336）
+
+- **问题与根因**：v4.35.0 让我们用本机 launch token（owner）验证了 HTTPS、Service Worker 和 Chromium 安装条件，但 LAN 页当时只提供不含 token 的 Tailscale 基础地址并指导用户走 DSH 官方远程配对。DSH 0.3.0-rc.4 官方代码明确：官方配对得到的是受限 non-owner Peer，共享 Fetch 路由对 non-owner 返回 HTTP403 纯文本 `forbidden`；另外 DSH Host fence 对未列入 trusted-host 的 authority（例如 Wi-Fi 原始 IP 或不带端口的 Host）也返回403 `forbidden`。因此按官方配对流程安装后的应用不能获得我们先前 owner 测试等价权限，这是 v4.35 验证/使用指引的遗漏，不能靠代理绕过权限。
+- **所有者登录链接**：[DshFlow.kt](app/src/main/java/com/dsh/launcher/core/DshFlow.kt) 把 web.log launch token 读取抽为内存解析，仅取最后一次公告、最多128字符；本机 WebView 与原远程新功能复用同一读取。 [LanAccessRuntime.kt](app/src/main/java/com/dsh/launcher/core/LanAccessRuntime.kt) 新增 `remoteOwnerLink(ctx)`，只在 LAN enabled、DSH 就绪、Tailscale HTTPS 反代运行、在线 IP 匹配且有当前 token 时返回 `https://<Tailscale IP>:3090/?token=<current-token>`，不持久化、不进 Status/UI state、不写日志。
+- **显式复制与风险**：[LanAccessActivity.kt](app/src/main/java/com/dsh/launcher/ui/LanAccessActivity.kt) 新增加密外独立动作「复制所有者登录链接（含临时令牌）」；仅在用户显式点击后，把含 bearer token 的 HTTPS 链接写入系统剪贴板，并警告它等同 DSH 所有者权限，可访问/修改工作区、文件、命令与已配置凭据；不公开粘贴或留共享剪贴板。令牌随 DSH 重启失效，已换取 Cookie 按官方期限有效；旧配对、Cookie、撤销仍由 DSH 管理。普通「复制 Tailscale HTTPS 地址」保留给官方配对/受限设备。
+- **安装/恢复步骤**：自己的受信 Tailscale 设备先信任根 CA；在准备安装应用的同一浏览器环境打开所有者登录链接，看到正常 DeepSeek Harness 后再从浏览器安装，之后从应用图标启动。已安装但只有普通配对会话时，在同一浏览器环境打开所有者登录链接，再返回已安装图标；若该浏览器不共享 Cookie，则需在同一环境卸载重装。官方配对 non-owner 仍适用于受限访问，其共享路由 forbidden 是权限边界，不是 TLS/SW 故障。
+- **反代 Host 规范化**：[MagpieRemoteHttpsProxy.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteHttpsProxy.kt) 增加可选 `canonicalAuthority`；DSH Tailscale 代理在回环转发头中将 Host 固定为当前 `<Tailscale IP>:3090`，把客户端原 Host 放入 `X-Forwarded-Host`；HTTP 与 WebSocket Upgrade 一致。Magpie 入口保持原行为（默认 null）。仅规范化到 TLS 监听器自身权威，不改 Cookie、不删 Origin、不提升 principal。
+- **UI 与文档**：[LanAccessScreen.kt](app/src/main/java/com/dsh/launcher/ui/miuix/components/LanAccessScreen.kt) 明确区分「复制 Tailscale HTTPS 地址（官方配对受限）」与「复制所有者登录链接（自己的受信设备、完整应用）」，补充恢复步骤及 token 仅内存/显式剪贴板边界；README v4.35 的“按官方配对安装即可用”表述由本节更正。
+- **离线测试**：全量 55 套件 / 349 项测试通过（新增 [DshRemoteOwnerLinkTest.kt](app/src/test/java/com/dsh/launcher/core/DshRemoteOwnerLinkTest.kt) 覆盖最后公告 token 提取、仅 HTTPS+非空 token 才合成链接；DSH 代理测试覆盖 HTTP/WS 的 Host 规范化、原 Host 转发与认证资源不串用）。真实设备/Chromium 与发布记录见后续。
 
 ## v4.35.0 DSH Tailscale 入口可安装为 PWA（versionCode 335）
 
