@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '仅在 v* tag ref 上创建 GitHub Release；默认仅构建并上传签名 APK artifact 供真机验证'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -55,7 +60,15 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "DshLauncher-v${VERSION}.apk"
           echo "APK=DshLauncher-v${VERSION}.apk" >> "$GITHUB_ENV"
 
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-signed-apk
+          path: "${{ env.APK }}"
+          if-no-files-found: error
+
       - name: Create GitHub Release
+        if: github.event_name == 'push' || (inputs.publish_release == true && startsWith(github.ref, 'refs/tags/v'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
