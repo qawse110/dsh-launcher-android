@@ -79,7 +79,7 @@ jobs:
           - 启动器在本机生成私有根 CA 与仅含当前 Tailscale IP SAN 的服务器证书，CA/叶私钥整包以 AndroidKeyStore AES-256-GCM 加密保存；IP 变化只续签叶证书。新增 3092 公开引导页，仅提供根证书下载、指纹与步骤，不代理 Magpie、不含登录 key。
           - 首次使用需在每台远程设备显式安装并信任本机根 CA，之后重新打开启动器复制的 HTTPS 链接并选择安装应用。登录 Cookie 由 Magpie 签发并补充 Secure；根 CA 跨密钥轮换保持稳定，重置网页 key 会使旧链接和登录会话失效。用户应在客户端信任此根 CA 期间仅将该手机视为可信管理设备。
           - 升级注意：v4.33 的旧 HTTP 远程链接不再可用，请在设置页重新复制 HTTPS 链接。原有远程访问默认关闭；关闭会撤下 3091/3092 并恢复本机 Magpie 模式。持有远程链接仍等同 Magpie 配置权限，请勿公开分享。
-          - 验证：离线全量 55 个测试套件 / 345 项测试全部通过，新增真实 TLS 反代、CA/叶证书链与 SAN、gzip HTML 注入、chunked POST、SSE/WebSocket、公开引导隔离测试；正式签名包安装后的真机 HTTPS、根 CA 信任、Chrome 安全上下文/Service Worker/PWA 安装提示及关闭/轮换结果见 README 发布记录。
+          - 验证：离线全量 55 个测试套件 / 345 项测试全部通过；真实803SH官方签名验证包覆盖安装后确认仅监听 Tailscale IPv4 的HTTPS3091与公开引导3092，CA/私钥密文跨重启、TLS1.3叶证书IP SAN、Secure持久Cookies、192/512真实PNG图标、密钥轮换旧401/新303且根CA不变、关闭撤下两端口均通过。Windows Edge独立临时profile经叶SPKI放行验证isSecureContext=true、Service Worker activated/controlled、beforeinstallprompt触发、getInstallabilityErrors为空。
 
 
 
