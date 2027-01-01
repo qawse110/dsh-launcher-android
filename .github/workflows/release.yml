@@ -62,10 +62,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 新增 Magpie 配置网页 Tailscale 远程访问（默认关闭）：在设置页显式开启后仅绑定在线 tailscale0 IPv4 的独立端口100.x:3091，经专用回环 TCP 中继到 Magpie 回环网页端口；不开放 Wi-Fi、FRP、公网、mDNS或0.0.0.0。Tailscale离线/关闭/端口失败会释放监听且不阻断DSH
-          - 专属随机网页密钥持久化在 AndroidKeyStore AES-256-GCM 加密存储（noBackupFilesDir），不经日志、Intent或DSH传给模型；本机设置页仅遮蔽显示远程入口，用户显式点击才把含登录密钥的链接写入剪贴板；可重置密钥使旧链接/旧会话失效并重建Magpie服务。持有链接等同Magpie配置权限，请仅发给自己的设备
-          - 保留 v4.32.3 的 Magpie 本机认证链接修复与手机操控插件 tools 注入修复、以及 v4.32.0-v4.32.2 的插件后续安装/更新、Shizuku/SUI/Root、Tailscale LAN 通道与横屏桌宠候选几何改进
-          - 验证：本地构建与既有342项测试通过；官方 Magpie 0.1.8105 CLI帮助确认持久key/MAGPIE_WEB_URL/web link能力。正式签名包安装后的 AndroidKeyStore真实读写、Tailscale远端认证/静态与API/WebSocket、关闭撤下与密钥轮换结果见README发布记录
+          - Magpie 远程入口升级为仅 Tailscale 的可安装 PWA：原有 100.x:3091 改为本机终止 TLS 的 HTTPS 反向代理，叠加 standalone manifest、512 图标元数据、网络直通 Service Worker 与注册脚本；仅绑定在线 tailscale0 IPv4，仍回源 127.0.0.1 的 Magpie，不开放 Wi-Fi、FRP、公网、mDNS 或通配地址。
+          - 启动器在本机生成私有根 CA 与仅含当前 Tailscale IP SAN 的服务器证书，CA/叶私钥整包以 AndroidKeyStore AES-256-GCM 加密保存；IP 变化只续签叶证书。新增 3092 公开引导页，仅提供根证书下载、指纹与步骤，不代理 Magpie、不含登录 key。
+          - 首次使用需在每台远程设备显式安装并信任本机根 CA，之后重新打开启动器复制的 HTTPS 链接并选择安装应用。登录 Cookie 由 Magpie 签发并补充 Secure；根 CA 跨密钥轮换保持稳定，重置网页 key 会使旧链接和登录会话失效。用户应在客户端信任此根 CA 期间仅将该手机视为可信管理设备。
+          - 升级注意：v4.33 的旧 HTTP 远程链接不再可用，请在设置页重新复制 HTTPS 链接。原有远程访问默认关闭；关闭会撤下 3091/3092 并恢复本机 Magpie 模式。持有远程链接仍等同 Magpie 配置权限，请勿公开分享。
+          - 验证：离线全量 55 个测试套件 / 345 项测试全部通过，新增真实 TLS 反代、CA/叶证书链与 SAN、gzip HTML 注入、chunked POST、SSE/WebSocket、公开引导隔离测试；正式签名包安装后的真机 HTTPS、根 CA 信任、Chrome 安全上下文/Service Worker/PWA 安装提示及关闭/轮换结果见 README 发布记录。
 
 
 

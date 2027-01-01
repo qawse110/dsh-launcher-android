@@ -21,8 +21,8 @@ android {
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 333
-        versionName = "4.33.0"
+        versionCode = 334
+        versionName = "4.34.0"
     }
 
     buildTypes {
@@ -75,6 +75,8 @@ android {
         unitTests {
             isReturnDefaultValues = true
             isIncludeAndroidResources = true
+            // Robolectric 会转换部分 JDK 网络类；同 JVM 后续真实 TLS 套接字需反射 InetAddress.holder。
+            all { it.jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED") }
         }
     }
 }
@@ -87,6 +89,10 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 仅在本机生成 Magpie 远程 PWA 的私有根 CA、服务器证书与签名校验；私钥不离开应用私有加密存储。
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80.2")
+    implementation("org.bouncycastle:bcutil-jdk18on:1.80.2")
     // 可选 Shizuku/SUI 后端：仅使用官方 binder API/provider，未授权时所有能力保持不可用。
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

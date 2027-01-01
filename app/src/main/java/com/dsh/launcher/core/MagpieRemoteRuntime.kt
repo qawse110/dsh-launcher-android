@@ -5,6 +5,7 @@ import android.content.Context
 /** 仅 Tailscale 的 Magpie 配置网页远程入口。默认关闭；不监听 Wi-Fi、蜂窝、通配地址或 FRP。 */
 object MagpieRemoteRuntime {
     const val PORT = 3091
+    const val BOOTSTRAP_PORT = MagpieRemotePwaAssets.BOOTSTRAP_PORT
     private const val PREFS = "magpie_remote_access"
     private const val KEY_ENABLED = "enabled"
 
@@ -18,7 +19,8 @@ object MagpieRemoteRuntime {
     )
 
     @Volatile private var last = Status()
-    private var relay: LanTcpRelay? = null
+    private var proxy: MagpieRemoteHttpsProxy? = null
+    private var bootstrap: MagpieRemoteBootstrapServer? = null
     private var relayIp: String? = null
     private var relayUpstream: Int? = null
     private var appliedExternal: String? = null
@@ -27,8 +29,9 @@ object MagpieRemoteRuntime {
     fun snapshot(): Status = last
 
     private fun stopRelay() {
-        runCatching { relay?.stop() }
-        relay = null; relayIp = null; relayUpstream = null
+        runCatching { proxy?.stop() }
+        runCatching { bootstrap?.stop() }
+        proxy = null; bootstrap = null; relayIp = null; relayUpstream = null
     }
 
     private fun restoreLocal(ctx: Context) {
@@ -68,7 +71,7 @@ object MagpieRemoteRuntime {
             stopRelay(); restoreLocal(app)
             last = Status(true, false, null, null, null, "等待在线 Tailscale（tailscale0 / 100.64.0.0/10）"); return last
         }
-        val external = "http://" + ts.ipv4 + ":" + PORT
+        val external = "https://" + ts.ipv4 + ":" + PORT
         if (external != appliedExternal) {
             stopRelay(); appliedExternal = external
         }
@@ -82,23 +85,50 @@ object MagpieRemoteRuntime {
             stopRelay()
             last = Status(true, false, ts.ipv4, null, null, "Magpie 配置页未在回环就绪"); return last
         }
-        if (relay?.isRunning == true && relayIp == ts.ipv4 && relayUpstream == webPort) {
-            last = Status(true, true, ts.ipv4, webPort, "http://" + ts.ipv4 + ":" + PORT + "/?k=••••••", "运行中 · 仅监听 " + ts.ipv4 + ":" + PORT)
+        if (proxy?.isRunning == true && bootstrap?.isRunning == true && relayIp == ts.ipv4 && relayUpstream == webPort) {
+            last = runningStatus(ts.ipv4, webPort)
             return last
         }
         stopRelay()
-        val r = LanTcpRelay(upstreamPort = webPort)
+        val identity = try {
+            MagpieRemoteTlsStore.getOrCreate(app, ts.ipv4)
+        } catch (t: Throwable) {
+            last = Status(true, false, ts.ipv4, webPort, null, "无法创建远程 HTTPS 身份：" + (t.message ?: t.javaClass.simpleName).take(100))
+            return last
+        }
+        val r = try {
+            MagpieRemoteHttpsProxy(
+                upstreamPort = webPort,
+                sslContext = MagpieRemoteTls.sslContext(identity),
+                caDer = identity.caCert.encoded,
+                caPem = MagpieRemoteTls.caPem(identity.caCert).toByteArray(Charsets.US_ASCII),
+                caFingerprint = MagpieRemoteTls.fingerprint(identity.caCert),
+            )
+        } catch (t: Throwable) {
+            last = Status(true, false, ts.ipv4, webPort, null, "无法准备远程 HTTPS：" + (t.message ?: t.javaClass.simpleName).take(100))
+            return last
+        }
         return try {
             r.start(ts.ipv4, PORT)
-            relay = r; relayIp = ts.ipv4; relayUpstream = webPort
-            last = Status(true, true, ts.ipv4, webPort, "http://" + ts.ipv4 + ":" + PORT + "/?k=••••••", "运行中 · 仅监听 " + ts.ipv4 + ":" + PORT)
+            val b = MagpieRemoteBootstrapServer(ts.ipv4, identity.caCert.encoded, MagpieRemoteTls.caPem(identity.caCert).toByteArray(Charsets.US_ASCII), MagpieRemoteTls.fingerprint(identity.caCert))
+            try { b.start(BOOTSTRAP_PORT) } catch (t: Throwable) {
+                stopRelay()
+                last = Status(true, false, ts.ipv4, webPort, null, "远程根证书引导端口 " + BOOTSTRAP_PORT + " 无法监听：" + (t.message ?: t.javaClass.simpleName).take(80))
+                return last
+            }
+            proxy = r; bootstrap = b; relayIp = ts.ipv4; relayUpstream = webPort
+            last = runningStatus(ts.ipv4, webPort)
             last
         } catch (t: Throwable) {
             runCatching { r.stop() }
+            stopRelay()
             last = Status(true, false, ts.ipv4, webPort, null, "Tailscale " + ts.ipv4 + ":" + PORT + " 无法监听：" + (t.message ?: t.javaClass.simpleName).take(100))
             last
         }
     }
+
+    private fun runningStatus(ip: String, webPort: Int): Status =
+        Status(true, true, ip, webPort, "https://" + ip + ":" + PORT + "/?k=••••••", "运行中 · 仅监听 " + ip + ":" + PORT + "（HTTPS PWA）")
 
     /** 仅本机启动器 UI 显式复制时调用；返回值含 bearer key，禁止记录/传给DSH/Intent广播。 */
     fun remoteLink(ctx: Context): String? {
@@ -106,7 +136,14 @@ object MagpieRemoteRuntime {
         if (!st.enabled || !st.running) return null
         val ip = st.ip ?: return null
         val key = MagpieRemoteAuth.getOrCreate(ctx)
-        return "http://" + ip + ":" + PORT + "/?k=" + key
+        return "https://" + ip + ":" + PORT + "/?k=" + key
+    }
+
+    /** 公开根证书引导地址：不含密钥，仅 Tailscale 可达；远程客户端首次信任根 CA 时使用。 */
+    fun bootstrapUrl(): String? {
+        val st = last
+        val ip = st.ip ?: return null
+        return if (st.enabled && st.running) "http://" + ip + ":" + BOOTSTRAP_PORT + "/" else null
     }
 
     /** 重置凭据：先撤 relay，再使旧进程/旧链接失效并用新 key 重建自有 Magpie。 */
@@ -120,6 +157,6 @@ object MagpieRemoteRuntime {
     }
 
     internal fun resetForTest() {
-        stopRelay(); appliedExternal = null; last = Status()
+        stopRelay(); appliedExternal = null; last = Status(); MagpieRemoteTlsStore.resetForTest()
     }
 }

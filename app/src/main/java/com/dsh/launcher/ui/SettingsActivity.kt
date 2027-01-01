@@ -65,6 +65,7 @@ class SettingsActivity : AppCompatActivity() {
                 onIntegration = { onIntegrationToggle() },
                 onRemoteToggle = { onRemoteToggle() },
                 onRemoteCopy = { onRemoteCopy() },
+                onRemoteBootstrap = { onRemoteBootstrap() },
                 onRemoteRotate = { confirmRemoteRotate() },
             )
         }
@@ -132,7 +133,7 @@ class SettingsActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 remoteBusy = false
-                remoteNotice = when { st == null -> "操作失败，请重试"; enabling && st.running -> "已开启；请显式复制链接发给自己的 Tailscale 设备。"; enabling -> "未就绪：" + st.detail; else -> "已关闭；Tailscale 远程入口已撤下。" }
+                remoteNotice = when { st == null -> "操作失败，请重试"; enabling && st.running -> "已开启 HTTPS PWA 入口；首次请先复制根证书引导地址，在远程设备安装并信任根证书后再打开链接。"; enabling -> "未就绪：" + st.detail; else -> "已关闭；Tailscale 远程入口与根证书引导页已撤下。" }
                 refreshState()
             }
         }
@@ -149,17 +150,27 @@ class SettingsActivity : AppCompatActivity() {
                 remoteBusy = false
                 if (link != null) {
                     runCatching { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Magpie 远程链接（含密钥）", link)) }
-                    remoteNotice = "已复制 Magpie 远程链接。链接含登录密钥，任何持有人都可配置 Magpie 与使用已配置额度，请勿发给他人或公开粘贴。"
+                    remoteNotice = "已复制 HTTPS 远程链接。链接含登录密钥，任何持有人都可配置 Magpie 与使用已配置额度；请先在远程设备信任根证书再打开，勿公开分享。"
                 } else remoteNotice = "当前未运行，未复制链接。请确认 Tailscale 在线并已开启远程访问。"
                 refreshState()
             }
         }
     }
 
+    /** 只复制公开根证书引导地址（不含登录 key）；远程设备先安装信任本地根 CA，HTTPS 才能作为 PWA 安装。 */
+    private fun onRemoteBootstrap() {
+        if (remoteBusy || busy) return
+        val url = MagpieRemoteRuntime.bootstrapUrl()
+        if (url == null) { remoteNotice = "当前未运行，未复制根证书引导地址。"; refreshState(); return }
+        runCatching { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Magpie 根证书引导（公开）", url)) }
+        remoteNotice = "已复制根证书引导地址（公开、不含密钥）：$url 。请先用远程设备浏览器打开它，按页面安装并信任根证书；之后重新打开 HTTPS 链接并选择安装应用。"
+        refreshState()
+    }
+
     private fun confirmRemoteRotate() {
         if (remoteBusy || busy) return
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("重置 Magpie 远程密钥？")
-            .setMessage("旧链接和已建立的 Magpie 网页会话将失效，远程设备必须重新复制新链接；自有 Magpie 服务会重启，已接入的 DSH Magpie 请求可能短暂中断。")
+            .setMessage("旧链接、已登录的远程网页会话和已安装应用中的登录状态将失效，远程设备必须重新打开新链接；已信任的本机根证书保持不变。自有 Magpie 服务会重启，已接入的 DSH Magpie 请求可能短暂中断。")
             .setNegativeButton("取消", null)
             .setPositiveButton("重置并重启") { _, _ -> onRemoteRotate() }.show()
     }
@@ -173,7 +184,7 @@ class SettingsActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 remoteBusy = false
-                remoteNotice = if (st?.running == true) "远程密钥已重置；旧链接已失效，请重新复制新链接。" else "密钥已重置，但远程入口尚未就绪：" + (st?.detail ?: "请重试")
+                remoteNotice = if (st?.running == true) "远程密钥已重置；旧链接与登录会话已失效，请重新复制 HTTPS 链接并在已信任根证书的设备打开，必要时重新安装应用。" else "密钥已重置，但远程入口尚未就绪：" + (st?.detail ?: "请重试")
                 refreshState()
             }
         }
@@ -218,19 +229,20 @@ class SettingsActivity : AppCompatActivity() {
                 remoteBusy -> "正在处理 Tailscale 远程访问…"
                 !remoteSnap.enabled -> "已关闭 · 不创建 Tailscale 监听或远程链接"
                 installedState == null -> "不可用 · 需要先安装 Magpie"
-                remoteSnap.running -> "运行中 · 仅监听 " + remoteSnap.ip + ":" + MagpieRemoteRuntime.PORT
+                remoteSnap.running -> "运行中 · 仅监听 " + remoteSnap.ip + ":" + MagpieRemoteRuntime.PORT + "（HTTPS · 可安装 PWA）"
                 else -> remoteSnap.detail
             },
             tone = when { remoteBusy -> UiTone.ACCENT; remoteSnap.running -> UiTone.SUCCESS; remoteSnap.enabled -> UiTone.WARNING; else -> UiTone.MUTED },
             urlMasked = remoteSnap.urlMasked,
             notice = remoteNotice ?: when {
-                remoteSnap.running -> "通过同一 tailnet 访问；这是 Magpie 独立登录，与 DSH 配对无关。链接含专属密钥，仅发给自己的远程设备。"
+                remoteSnap.running -> "通过同一 tailnet 访问；首次请用远程设备打开根证书引导地址并信任本机根 CA，再用 HTTPS 链接登录并安装应用。这是 Magpie 独立登录，与 DSH 配对无关。"
                 remoteSnap.enabled -> "等待在线 tailscale0；不会退回 Wi-Fi、蜂窝或公网监听。"
-                else -> "默认关闭。开启后仅绑定当前 tailscale0 的 IPv4:3091；不开放 Wi-Fi/FRP/公网。"
+                else -> "默认关闭。开启后仅在当前 tailscale0 IPv4 上监听 3091（HTTPS PWA）和 3092（公开根证书引导）；不开放 Wi-Fi/FRP/公网。"
             },
             canToggle = !remoteBusy && !busy && (remoteSnap.enabled || installedState != null),
             button = when { remoteSnap.enabled -> "关闭 Tailscale 远程访问"; else -> "开启 Tailscale 远程访问" },
             canCopy = remoteSnap.running && !remoteBusy && !busy,
+            canBootstrap = MagpieRemoteRuntime.bootstrapUrl() != null && !remoteBusy && !busy,
             canRotate = installedState != null && !remoteBusy && !busy,
         )
         val state = installedState
@@ -397,7 +409,7 @@ class SettingsActivity : AppCompatActivity() {
 
 private enum class UiTone { MUTED, ACCENT, SUCCESS, WARNING }
 private data class IntegrationUi(val status: String, val tone: UiTone, val note: String, val button: String, val buttonEnabled: Boolean)
-private data class RemoteUi(val enabled: Boolean = false, val running: Boolean = false, val busy: Boolean = false, val status: String = "", val tone: UiTone = UiTone.MUTED, val urlMasked: String? = null, val notice: String = "", val canToggle: Boolean = false, val button: String = "开启 Tailscale 远程访问", val canCopy: Boolean = false, val canRotate: Boolean = false)
+private data class RemoteUi(val enabled: Boolean = false, val running: Boolean = false, val busy: Boolean = false, val status: String = "", val tone: UiTone = UiTone.MUTED, val urlMasked: String? = null, val notice: String = "", val canToggle: Boolean = false, val button: String = "开启 Tailscale 远程访问", val canCopy: Boolean = false, val canBootstrap: Boolean = false, val canRotate: Boolean = false)
 private data class MagpieSettingsUiState(
     val status: String = "未安装 · 按需选择",
     val tone: UiTone = UiTone.MUTED,
@@ -421,6 +433,7 @@ private fun SettingsScreen(
     onIntegration: () -> Unit,
     onRemoteToggle: () -> Unit,
     onRemoteCopy: () -> Unit,
+    onRemoteBootstrap: () -> Unit,
     onRemoteRotate: () -> Unit,
 ) {
     val tool = OptionalEnvironment.magpie
@@ -473,7 +486,7 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
                 SecondaryButton(state.integration.button, onIntegration, enabled = state.integration.buttonEnabled)
             }
-            SectionTitle("Magpie 远程访问 · 仅 Tailscale")
+            SectionTitle("Magpie 远程访问 · 仅 Tailscale · 可安装 PWA")
             Card(
                 Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
                 insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -491,11 +504,14 @@ private fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton("复制 Magpie 远程链接", onRemoteCopy, enabled = state.remote.canCopy)
                     Spacer(Modifier.height(8.dp))
+                    SecondaryButton("复制根证书引导地址（首次设置）", onRemoteBootstrap, enabled = state.remote.canBootstrap)
+                    Spacer(Modifier.height(8.dp))
                     SecondaryButton("重置远程密钥", onRemoteRotate, enabled = state.remote.canRotate)
                 }
                 Spacer(Modifier.height(8.dp))
-                StatusLine("仅绑定 tailscale0 的 100.64/10 IPv4:3091，经专用回环 TCP 中继到 Magpie 配置网页；不开放 Wi-Fi、FRP、公网或 mDNS。入口由 Tailscale WireGuard 加密，但仍用 HTTP + Magpie 专属网页密钥认证。")
-                StatusLine("远程链接等同 Magpie配置权限，可能修改模型来源并使用已配置额度；只在需要时开启并只发给自己的设备。关闭会立即撤下监听；重置密钥会使旧链接失效，可撤销已外泄凭据。")
+                StatusLine("仅绑定 tailscale0 的 100.64/10 IPv4：3091 为本机终止 TLS 的 HTTPS 反向代理，向回环 Magpie 叠加可安装 manifest 与 Service Worker；3092 只提供公开根证书下载和引导，不代理 Magpie。不开放 Wi-Fi、FRP、公网或 mDNS。")
+                StatusLine("HTTPS 证书由本机私有根 CA 签发。每台远程设备首次需打开根证书引导地址并手动信任该 CA；不信任时浏览器会拦截，不能注册 Service Worker 或安装应用。根私钥以 AndroidKeyStore 加密保存，仅本机使用。")
+                StatusLine("远程链接等同 Magpie 配置权限，可能修改模型来源并使用已配置额度；只在需要时开启并只发给自己的设备。关闭会撤下 3091/3092；重置密钥会使旧链接与已登录会话失效，已安装应用需重新打开新链接登录。")
             }
             SectionTitle("安装与安全说明")
             Card(
@@ -506,7 +522,7 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 StatusLine("安装不会自动启动；打开配置网页或开启 DSH 接入后，才启动仅绑定 127.0.0.1 的 Magpie 服务。")
                 Spacer(Modifier.height(8.dp))
-                StatusLine("配置页的专属网页密钥由 AndroidKeyStore 加密保存并只交给 Magpie 子进程与本机复制动作，不写入启动器日志或报告；WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。远程链接仅在用户显式复制后进入系统剪贴板，请勿公开分享。")
+                StatusLine("配置页的专属网页密钥由 AndroidKeyStore 加密保存并只交给 Magpie 子进程与本机复制动作，不写入启动器日志或报告；远程 HTTPS 登录 Cookie 由 Magpie 签发并持久保存，关闭浏览器后安装的应用仍依赖该会话。WebView 可能将其存入站点数据，离开配置页时清除该回环站点的 Cookie、本地存储、历史与缓存。远程链接仅在用户显式复制后进入系统剪贴板，请勿公开分享。")
             }
         }
     }

@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.33.0**（versionCode 333；新增 Magpie 配置网页 Tailscale 远程访问，专属密钥 AndroidKeyStore 加密保存、默认关闭、可复制链接与重置）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.34.0**（versionCode 334；Magpie 仅 Tailscale 远程入口升级为 HTTPS 可安装 PWA：本机私有根 CA、AndroidKeyStore 密文身份、Service Worker 与 manifest，需在远程设备显式信任根证书；默认关闭）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -230,6 +230,16 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
 
+
+## v4.34.0 Magpie 远程入口可安装为 PWA（versionCode 334）
+
+- **范围与用户选择**：用户明确选择方案 1，接受本机私有 CA：每台远程客户端首次安装并信任 Magpie 所在手机生成的根证书一次，以换取可信 HTTPS、真实 Service Worker/PWA 安装；仅 Tailscale，不增加公网/FRP/Wi-Fi 入口。
+- **HTTPS 与私有 CA**：[MagpieRemoteTls.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteTls.kt) 使用 EC P-256 生成 10 年私有根 CA 与 397 天叶证书，叶证书仅含当前 Tailscale IPv4 SAN 和 serverAuth；[MagpieRemoteTlsStore.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteTlsStore.kt) 将 CA/叶私钥及证书整包以 AndroidKeyStore AES-256-GCM 加密写入 noBackupFilesDir。IP 变化只续签叶证书，根 CA 稳定；重置 Magpie 网页 key 不重置根 CA。远程模式让 Magpie 注入 `MAGPIE_WEB_URL=https://100.x:3091`，仍只启动回环 Magpie。
+- **HTTPS 反代与 PWA**：[MagpieRemoteHttpsProxy.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteHttpsProxy.kt) 仅绑定在线 tailscale0 的 IPv4:3091，终止 TLS 后回源 127.0.0.1 的 Magpie 回环网页端口；提供本机 `/manifest.json`（id、standalone、180+512 图标）、根路径 `/magpie-pwa-sw.js` 网络直通 Service Worker 与注册脚本，并在 Magpie 200 HTML 中注入该脚本。导航/API/Range 不由 SW 缓存或改写，保留 POST/chunked、gzip、SSE 与 WebSocket 转发。登录 Set-Cookie 补 Secure，沿用 Magpie 400 天持久登录 Cookie，安装后应用从根路径启动。
+- **根证书引导**：[MagpieRemoteBootstrapServer.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteBootstrapServer.kt) 仅在在线 tailscale0 IPv4:3092 提供公开根证书（.crt/.pem）、SHA-256 指纹和安装步骤；不代理 Magpie、不读取凭据、不包含 key。设置页新增复制公开引导地址、HTTPS 遮蔽入口与恢复后重新登录说明。首次步骤：远程设备打开引导地址并信任根证书 → 重新打开启动器复制的 HTTPS 链接 → 在浏览器选择安装应用。Android 用户级 CA 对本机生成的 IP SAN 证书是否被 Chrome 接受及安装菜单以真实设备验证为准。
+- **升级与安全边界**：v4.33 的旧 HTTP 远程链接不再可用；升级后请重新复制 HTTPS 链接。根 CA 私钥只留本机加密存储，远程信任该根 CA 期间应仅将这台手机视为可信管理设备。远程链接/key 仍等同 Magpie 配置权限；关闭立即撤下 3091/3092 并恢复本机 Magpie 模式；重置密钥使旧链接和登录会话失效，安装后的应用需重新打开新链接。
+- **离线验证**：分阶段门禁最终全量 55 套件 / 345 项测试通过，0 failed / 0 errors / 0 skipped；新增 [MagpieRemotePwaTest.kt](app/src/test/java/com/dsh/launcher/core/MagpieRemotePwaTest.kt) 验证 CA/叶证书链和 IP SAN、换 IP 续签同根、载荷编码、真实 TLS 终止与证书信任、未认证不注入、manifest/SW/注册脚本、Secure Cookie 与持久 Max-Age、gzip HTML 注入及 Content-Length、POST/gzip 直通、chunked 上传、SSE、WebSocket 升级、引导端口仅输出公开材料。测试 JVM 增加 java.base/java.net add-opens，解决 Robolectric 转换后的 InetAddress 与真实 TLS 共存问题。
+- **真机验证**：待正式签名包发布安装后补充；未完成前不宣称 Chrome 已显示安装提示。
 
 ## v4.33.0 Magpie 配置网页 Tailscale 远程访问（versionCode 333）
 
