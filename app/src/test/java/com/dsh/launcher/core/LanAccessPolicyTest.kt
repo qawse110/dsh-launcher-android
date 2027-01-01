@@ -80,7 +80,7 @@ class LanAccessPolicyTest {
         val wifi = c("wlan0", "192.168.31.24")
         assertEquals("tailscale0", LanAccessPolicy.selectTailscale(listOf(wifi, ts))?.interfaceName)
         assertEquals("100.75.56.41", LanAccessPolicy.selectTailscale(listOf(ts))?.ipv4)
-        assertEquals("http://100.75.56.41:3090/", LanAccessPolicy.tailscaleEndpoint(ts)?.url)
+        assertEquals("https://100.75.56.41:3090/", LanAccessPolicy.tailscaleEndpoint(ts)?.url)
         // 普通 Wi-Fi 策略绝不因 Tailscale 被取代；Tailscale 也不抢占普通 LAN。
         assertEquals("wlan0", LanAccessPolicy.select(listOf(wifi, ts))?.interfaceName)
         assertNull(LanAccessPolicy.select(listOf(ts)))

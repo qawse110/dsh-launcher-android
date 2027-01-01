@@ -33,6 +33,7 @@ object LanAccessRuntime {
         val tailscaleRelayRunning: Boolean = false,
         val tailscaleError: String? = null,
         val tailscaleActiveConnections: Int = 0,
+        val tailscaleBootstrapUrl: String? = null,
     ) {
         val ready: Boolean get() = enabled && dshRunning && relayRunning && mdnsRunning
         val tailscaleReady: Boolean get() = enabled && dshRunning && tailscaleRelayRunning
@@ -40,7 +41,7 @@ object LanAccessRuntime {
     }
 
     private val relay = LanTcpRelay(upstreamPort = LanAccessPolicy.WEB_PORT)
-    private val tailscaleRelay = LanTcpRelay(upstreamPort = LanAccessPolicy.WEB_PORT)
+    private var tailscaleProxy: MagpieRemoteHttpsProxy? = null
     private var boundTailscaleIp: String? = null
     private var tailscaleError: String? = null
     private var mdns: MdnsResponder? = null
@@ -98,15 +99,17 @@ object LanAccessRuntime {
         val plan = LanAccessPolicy.plan(enabled, host, candidates)
         val ts = LanAccessPolicy.selectTailscale(candidates)?.let { LanAccessPolicy.tailscaleEndpoint(it) }
         // 不在主线程做 socket 探测：status() 由 UI 主线程每秒读取，使用后台协调器缓存的最近结果。
-        val dshUp = lastDshUp || relay.isRunning || tailscaleRelay.isRunning
+        val dshUp = lastDshUp || relay.isRunning || tailscaleProxy?.isRunning == true
+        val tsRunning = tailscaleProxy?.isRunning == true && ts != null && boundTailscaleIp == ts.ipv4
         return Status(
             enabled = enabled, hostname = host, authority = plan.authority, fixedUrl = plan.fixedUrl,
             lanIp = plan.lanIp, interfaceName = plan.interfaceName, fallbackUrl = plan.fallbackUrl,
             dshRunning = dshUp, relayRunning = relay.isRunning, mdnsRunning = mdns?.isRunning == true,
             error = lastError, mdnsError = mdnsError ?: mdns?.lastError, activeConnections = relay.connectionCount,
             tailscaleIp = ts?.ipv4, tailscaleInterface = ts?.interfaceName, tailscaleUrl = ts?.url,
-            tailscaleRelayRunning = tailscaleRelay.isRunning && ts != null && boundTailscaleIp == ts.ipv4,
-            tailscaleError = tailscaleError, tailscaleActiveConnections = tailscaleRelay.connectionCount,
+            tailscaleRelayRunning = tsRunning,
+            tailscaleError = tailscaleError, tailscaleActiveConnections = tailscaleProxy?.connectionCount ?: 0,
+            tailscaleBootstrapUrl = if (enabled && dshUp && tsRunning) RemotePwaBootstrapRuntime.url() else null,
         )
     }
 
@@ -162,17 +165,40 @@ object LanAccessRuntime {
                 stopMdnsLocked()
             }
         }
-        // Tailscale 信道：独立绑定 tailscale0 分配的 100.64/10 地址，不绑定通配地址、不启动 mDNS。
+        // Tailscale 信道：绑定在线 tailscale0 IPv4:3090 的 HTTPS PWA 反代，不绑定通配地址、不启动 mDNS；Wi-Fi 原入口保持不变。
         if (tailscale == null) {
             stopTailscaleLocked()
-        } else if (!(tailscaleRelay.isRunning && boundTailscaleIp == tailscale.ipv4)) {
-            tailscaleRelay.stop(); boundTailscaleIp = null; tailscaleError = null
-            try {
-                tailscaleRelay.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
-                boundTailscaleIp = tailscale.ipv4
+        } else {
+            val identity = try {
+                MagpieRemoteTlsStore.getOrCreate(app, tailscale.ipv4)
             } catch (t: Throwable) {
-                tailscaleRelay.stop(); boundTailscaleIp = null
-                tailscaleError = "Tailscale 地址 ${tailscale.ipv4}:${LanAccessPolicy.LAN_PORT} 无法监听：${t.message ?: t.javaClass.simpleName}"
+                stopTailscaleLocked()
+                tailscaleError = "无法创建 DSH 远程 HTTPS 身份：" + (t.message ?: t.javaClass.simpleName).take(90)
+                return
+            }
+            val boot = RemotePwaBootstrapRuntime.update("dsh", RemotePwaBootstrapRuntime.wantFor(identity))
+            if (!boot.running) {
+                stopTailscaleLocked()
+                tailscaleError = "DSH 根证书引导端口 ${RemotePwaBootstrapRuntime.PORT} 无法监听：" + (boot.error ?: "未知错误").take(80)
+                return
+            }
+            if (tailscaleProxy?.isRunning == true && boundTailscaleIp == tailscale.ipv4) return
+            tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null; tailscaleError = null
+            try {
+                val proxy = MagpieRemoteHttpsProxy(
+                    upstreamPort = LanAccessPolicy.WEB_PORT,
+                    sslContext = MagpieRemoteTls.sslContext(identity),
+                    resources = DshRemotePwaAssets.httpsResources(),
+                    injectedHtmlTag = DshRemotePwaAssets.INJECT_TAG,
+                )
+                proxy.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
+                tailscaleProxy = proxy
+                boundTailscaleIp = tailscale.ipv4
+                tailscaleError = null
+            } catch (t: Throwable) {
+                tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null
+                RemotePwaBootstrapRuntime.update("dsh", null)
+                tailscaleError = "Tailscale 地址 ${tailscale.ipv4}:${LanAccessPolicy.LAN_PORT} 的 DSH HTTPS 无法监听：${t.message ?: t.javaClass.simpleName}"
             }
         }
     }
@@ -207,18 +233,18 @@ object LanAccessRuntime {
     }
 
     private fun stopTailscaleLocked() {
-        tailscaleRelay.stop()
+        runCatching { tailscaleProxy?.stop() }
+        tailscaleProxy = null
         boundTailscaleIp = null
         tailscaleError = null
+        RemotePwaBootstrapRuntime.update("dsh", null)
     }
 
     private fun stopGatewayLocked() {
         relay.stop()
         boundIp = null
         stopMdnsLocked()
-        tailscaleRelay.stop()
-        boundTailscaleIp = null
-        tailscaleError = null
+        stopTailscaleLocked()
     }
 
     /** 用户切换开关：开启时若 DSH 已在跑但未带当前 LAN/Tailscale 参数，需重启本机 web（仍回环）后再放流。 */

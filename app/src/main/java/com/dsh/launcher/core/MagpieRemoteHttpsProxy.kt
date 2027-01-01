@@ -18,17 +18,22 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 /**
- * 仅绑定指定 Tailscale IPv4 的 HTTPS 终止代理：TLS 在本机终止，回源仅连 127.0.0.1 的 Magpie。
- * 只为让远程 Magpie 网页可安装为 PWA：注入本地注册脚本，提供自有 manifest 与直通 Service Worker；
- * 不缓存正文、不记录 URL/query/key/cookie。请求头与响应正文仍主要由 Magpie 处理。
+ * 仅绑定指定 IPv4 的 HTTPS 终止代理，供 Magpie 与 DSH 的 Tailscale PWA 入口共用：
+ * TLS 在本机终止，回源仅连 127.0.0.1；按调用方提供的资源表响应本地 PWA 脚本/图标，并向 HTML 注入注册标签。
+ * 不缓存正文、不记录 URL/query/key/cookie；认证、API、WebSocket 等仍由回环上游处理。
  */
+data class RemotePwaResource(
+    val contentType: String,
+    val body: ByteArray,
+    val cacheControl: String = "no-cache",
+    val extraHeaders: String = "",
+)
+
 class MagpieRemoteHttpsProxy(
     private val upstreamPort: Int,
     private val sslContext: SSLContext,
-    private val caDer: ByteArray,
-    private val caPem: ByteArray,
-    private val caFingerprint: String,
-    private val pwaIcons: Map<String, ByteArray> = emptyMap(),
+    private val resources: Map<String, RemotePwaResource>,
+    private val injectedHtmlTag: String? = null,
     private val maxConnections: Int = 64,
 ) {
     @Volatile private var running = false
@@ -110,10 +115,11 @@ class MagpieRemoteHttpsProxy(
                 runCatching { back.join(300) }
                 return
             }
-            val html = req.method == "GET" && resp.status == 200 && (resp.header("content-type")?.lowercase(Locale.ROOT)?.startsWith("text/html") == true)
+            val tag = injectedHtmlTag
+            val html = tag != null && req.method == "GET" && resp.status == 200 && (resp.header("content-type")?.lowercase(Locale.ROOT)?.startsWith("text/html") == true)
             if (html) {
                 val body = decodeBody(readResponseBody(upIn, resp), resp.header("content-encoding"))
-                val modified = injectRegistration(body)
+                val modified = injectRegistration(body, tag!!)
                 val out = responseHead(resp, modified.size)
                 cout.write(out); cout.write(modified); cout.flush()
                 return
@@ -130,7 +136,7 @@ class MagpieRemoteHttpsProxy(
             runCatching { watch.interrupt() }
         } catch (_: Throwable) {
             // TLS 不信任、客户端取消、上游重启都只影响单一连接；错误文本不回显请求或凭据。
-            runCatching { client.getOutputStream().let { out -> if (out != null) sendSimple(out, 502, "Bad Gateway", "Magpie unavailable\n") } }
+            runCatching { client.getOutputStream().let { out -> if (out != null) sendSimple(out, 502, "Bad Gateway", "Upstream unavailable\n") } }
         } finally {
             closeQuietly(client); closeQuietly(upstream)
             sockets.remove(client); upstream?.let { sockets.remove(it) }; active.decrementAndGet()
@@ -139,19 +145,9 @@ class MagpieRemoteHttpsProxy(
 
     private fun serveLocal(req: Request, out: OutputStream): Boolean {
         if (req.method != "GET" && req.method != "HEAD") return false
-        val body: ByteArray; val type: String; val cache: String; val extra: String
-        when (req.path) {
-            MagpieRemotePwaAssets.MANIFEST_PATH -> { body = MagpieRemotePwaAssets.manifestJson; type = "application/manifest+json; charset=utf-8"; cache = "no-cache"; extra = "" }
-            MagpieRemotePwaAssets.SW_PATH -> { body = MagpieRemotePwaAssets.serviceWorkerJs; type = "text/javascript; charset=utf-8"; cache = "no-cache"; extra = "Service-Worker-Allowed: /\r\n" }
-            MagpieRemotePwaAssets.REGISTER_PATH -> { body = MagpieRemotePwaAssets.registerJs; type = "text/javascript; charset=utf-8"; cache = "no-cache"; extra = "" }
-            MagpieRemotePwaAssets.CA_CERT_PATH -> { body = caDer; type = "application/x-x509-ca-cert"; cache = "no-store"; extra = "Content-Disposition: attachment; filename=\"magpie-remote-ca.crt\"\r\n" }
-            MagpieRemotePwaAssets.CA_PEM_PATH -> { body = caPem; type = "application/x-pem-file"; cache = "no-store"; extra = "" }
-            else -> {
-                val icon = pwaIcons[req.path] ?: return false
-                body = icon; type = "image/png"; cache = "no-cache"; extra = ""
-            }
-        }
-        val head = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nCache-Control: $cache\r\n$extra" +
+        val res = resources[req.path] ?: return false
+        val body = res.body
+        val head = "HTTP/1.1 200 OK\r\nContent-Type: ${res.contentType}\r\nContent-Length: ${body.size}\r\nCache-Control: ${res.cacheControl}\r\n${res.extraHeaders}" +
             "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         out.write(head.toByteArray(Charsets.ISO_8859_1))
         if (req.method != "HEAD") out.write(body)
@@ -222,11 +218,10 @@ class MagpieRemoteHttpsProxy(
         }
     }
 
-    private fun injectRegistration(body: ByteArray): ByteArray {
+    private fun injectRegistration(body: ByteArray, tag: String): ByteArray {
         val text = String(body, Charsets.ISO_8859_1)
         val lower = text.lowercase(Locale.ROOT)
         val idx = lower.lastIndexOf("</body>")
-        val tag = MagpieRemotePwaAssets.INJECT_TAG
         val result = when {
             idx >= 0 && lower.length == text.length -> text.substring(0, idx) + tag + text.substring(idx)
             else -> text + tag
@@ -257,7 +252,7 @@ class MagpieRemoteHttpsProxy(
             sb.append(h.name).append(": ").append(value).append("\r\n")
         }
         sb.append("Content-Length: ").append(length).append("\r\n")
-        sb.append("Connection: close\r\nX-Magpie-Remote-PWA: installable\r\n\r\n")
+        sb.append("Connection: close\r\nX-Remote-PWA: installable\r\n\r\n")
         return sb.toString().toByteArray(Charsets.ISO_8859_1)
     }
 

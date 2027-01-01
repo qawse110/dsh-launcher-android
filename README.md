@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前版本 **v4.34.0**（versionCode 334；Magpie 仅 Tailscale 远程入口升级为 HTTPS 可安装 PWA：本机私有根 CA、AndroidKeyStore 密文身份、Service Worker 与 manifest，需在远程设备显式信任根证书；默认关闭）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.35.0**（versionCode 335；DSH 的 Tailscale 入口也升级为 HTTPS 可安装 PWA：复用本机私有根 CA、官方 DSH manifest/图标、网络直通 Service Worker；Wi-Fi 固定 HTTP 入口保持兼容）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -230,6 +230,16 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
   - 发布内容：局域网固定地址访问（mDNS + 受限 TCP 中继，官方配对）、FRP 公网远程入口（仅 frpc，TCP/HTTPS+https2http，官方 frpc 在线校验安装，托管/重连/清除）与配置粘贴/导入（TOML 与旧版 INI 受控子集，仅填草稿、显式保存才生效）。发布说明已同步列出已知未闭环项（真实公网 NAT/DNS/CA 证书、系统文件选择器点选文件后的回调手动实测）；发布后工作区无功能代码待提交，`.plan-mode/` 保持未跟踪。
 
 
+
+## v4.35.0 DSH Tailscale 入口可安装为 PWA（versionCode 335）
+
+- **背景事实**：DSH 0.3.0-rc.4 官方前端已自带 `/manifest.webmanifest`（DeepSeek Harness / DSH、standalone、192/512、maskable 512、apple-touch、mobile-web-app-capable），但打包资源中没有 Service Worker，且原 Tailscale 入口为 HTTP，不是可信安全上下文，无法满足真实 PWA 安装条件。
+- **复用本地信任**：不新增第二套 CA。DSH Tailscale 入口与 Magpie 共用 AndroidKeyStore AES-256-GCM 加密保存的本机根 CA/叶证书；证书 SAN 仍只含当前 Tailscale IPv4。[RemotePwaBootstrapRuntime.kt](app/src/main/java/com/dsh/launcher/core/RemotePwaBootstrapRuntime.kt) 共享 3092 公开根证书引导页，按 Magpie/DSH owner 保持运行，两者都关闭后才撤下；[MagpieRemotePwaAssets.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemotePwaAssets.kt) 的通用引导文案同时说明两个入口，不含任何 Magpie key/DSH token。
+- **HTTPS 反向代理**：[MagpieRemoteHttpsProxy.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteHttpsProxy.kt) 泛化为调用方资源表 + HTML 注入标签：Magpie 保留 v4.34 的 manifest/SW/图标路径；[DshRemotePwaAssets.kt](app/src/main/java/com/dsh/launcher/core/DshRemotePwaAssets.kt) 只在 DSH origin 提供 `/dsh-pwa-sw.js`（网络直通、不缓存，跳过 `/api/` 与 `/connect`）及注册脚本，不覆盖 DSH 官方 manifest。代理仅在 HTTP 200 HTML 注入外部同源注册脚本，TLS 在本机终止；设置 Set-Cookie 补 Secure，HTTP→HTTPS 头部不改写其他认证断言，不记录/缓存凭据或正文。
+- **Tailscale 通道与 Wi‑Fi 隔离**：[LanAccessRuntime.kt](app/src/main/java/com/dsh/launcher/core/LanAccessRuntime.kt) 保留 Wi‑Fi RFC1918:3090 原样 HTTP TCP 中继和 mDNS 固定地址；仅把 tailscale0 IPv4:3090 从原样 TCP 中继替换为本机终止 TLS 的 HTTPS PWA 反代，继续只回源 127.0.0.1:3080。DSH 仍由官方 trusted-host/public-url 与配对认证管理；启动器不读取/复制 DSH login token。DSH 内部 listener 仍为 loopback HTTP，Secure Cookie 由代理标记；DSH 官方代码的 authority-based Origin 比较允许 HTTPS 代理后同 authority，并明确 listener protocol 决定非 Secure audience（真实链路仍需实测）。
+- **设置界面**：[LanAccessActivity.kt](app/src/main/java/com/dsh/launcher/ui/LanAccessActivity.kt) 与 [LanAccessScreen.kt](app/src/main/java/com/dsh/launcher/ui/miuix/components/LanAccessScreen.kt) 展示并复制 `https://100.x:3090/` Tailscale 地址，新增加密外公开的「复制根证书引导地址（首次信任）」及首次步骤。远程设备先打开 `http://手机TailscaleIP:3092/` 安装并信任本机根 CA，再打开 HTTPS 地址按 DSH 官方流程单独配对/登录，之后可由浏览器安装为独立应用。Wi‑Fi 固定地址仍为 HTTP，不宣称可安装；总开关关闭立即撤下 Wi‑Fi、Tailscale HTTPS 与所属共享引导页（另一入口仍使用时保留 3092）。
+- **离线验证**：全量 55 套件 / 347 项测试通过，0 failed / 0 errors / 0 skipped。新增 DSH 专用代理测试覆盖官方 manifest 透传、Magpie 旧路径不泄露到 DSH origin、未认证不注入、`/?token=test` 303 Cookie 补 Secure/HttpOnly/SameSite=Strict/Max-Age、HTML 注入 `/dsh-pwa-register.js` 与 Content-Length、SW 跳过 API 且网络直通，以及共享 bootstrap host 在任一/两个 owner 使用期间保持运行、全部撤下后停止。
+- **真机与 Chromium 验证**：待正式签名验证包构建后进行，当前不以离线测试代替 DSH token/配对、API/WebSocket 或浏览器安装条件实测。
 
 ## v4.34.0 Magpie 远程入口可安装为 PWA（versionCode 334）
 

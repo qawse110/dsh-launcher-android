@@ -90,7 +90,7 @@ class MagpieRemotePwaTest {
             assertFalse(cookie.contains("test-only-key"))
             val home = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: magpie_session=abc\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\n\r\n")
             assertEquals(200, home.code)
-            assertEquals("installable", home.header("x-magpie-remote-pwa"))
+            assertEquals("installable", home.header("x-remote-pwa"))
             assertEquals(home.body.size, home.header("content-length")?.toInt())
             assertTrue(home.text.contains("<script src=\"/magpie-pwa-register.js\" defer></script></body>"))
             assertEquals("https", fake.requests.last().header("x-forwarded-proto"))
@@ -151,9 +151,50 @@ class MagpieRemotePwaTest {
         } finally { server.stop() }
     }
 
+    @Test fun dshProxyAddsOnlyDshServiceWorkerAndSecuresOfficialAuthCookie() {
+        val id = MagpieRemoteTls.issue("100.75.56.41")
+        val fake = FakeMagpie()
+        val proxy = MagpieRemoteHttpsProxy(fake.port, MagpieRemoteTls.sslContext(id), DshRemotePwaAssets.httpsResources(), DshRemotePwaAssets.INJECT_TAG)
+        proxy.start("127.0.0.1", 0)
+        try {
+            val before = fake.requests.size
+            val reg = tlsCall(id, proxy, "GET /dsh-pwa-register.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assertEquals(200, reg.code); assertTrue(reg.text.contains("navigator.serviceWorker.register('/dsh-pwa-sw.js'"))
+            val sw = tlsCall(id, proxy, "GET /dsh-pwa-sw.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assertEquals(200, sw.code); assertEquals("/", sw.header("service-worker-allowed")); assertTrue(sw.text.contains("addEventListener('fetch'")); assertTrue(sw.text.contains("url.pathname.indexOf('/api/') === 0"))
+            assertEquals(before, fake.requests.size)
+            // DSH 资源命名空间不覆盖官方 manifest；Magpie 的旧脚本不在 DSH 入口出现。
+            assertEquals(404, tlsCall(id, proxy, "GET /manifest.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").code)
+            assertEquals(404, tlsCall(id, proxy, "GET /magpie-pwa-sw.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").code)
+            val unauth = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n")
+            assertEquals(401, unauth.code); assertFalse(unauth.text.contains("dsh-pwa-register.js"))
+            val login = tlsCall(id, proxy, "GET /?token=test-dsh-token HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n")
+            assertEquals(303, login.code); assertEquals("./", login.header("location"))
+            val cookie = login.header("set-cookie").orEmpty(); assertTrue(cookie.contains("Secure") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Max-Age=2592000")); assertFalse(cookie.contains("test-dsh-token"))
+            val home = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: dsh_session=ok\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\n\r\n")
+            assertEquals(200, home.code); assertEquals("installable", home.header("x-remote-pwa")); assertEquals(home.body.size, home.header("content-length")?.toInt()); assertTrue(home.text.contains("dsh-home")); assertTrue(home.text.contains("<script src=\"/dsh-pwa-register.js\" defer></script></body>")); assertFalse(home.text.contains("magpie-pwa-register.js"))
+            val manifest = tlsCall(id, proxy, "GET /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: dsh_session=ok\r\n\r\n")
+            assertEquals(200, manifest.code); assertEquals("application/manifest+json", manifest.header("content-type")); assertTrue(manifest.text.contains("DSH Test Manifest")); assertFalse(manifest.text.contains("Magpie 远程"))
+            assertEquals("https", fake.requests.last().header("x-forwarded-proto"))
+        } finally { proxy.stop(); fake.stop() }
+    }
+
+    @Test fun sharedBootstrapHostStaysUpWhileEitherPwaEntryNeedsIt() {
+        val id = MagpieRemoteTls.issue("100.75.56.41")
+        val want = RemotePwaBootstrapRuntime.Want("127.0.0.1", id.caCert.encoded, "PEM".toByteArray(), MagpieRemoteTls.fingerprint(id.caCert))
+        try {
+            assertTrue(RemotePwaBootstrapRuntime.update("magpie", want).running)
+            val both = RemotePwaBootstrapRuntime.update("dsh", want); assertTrue(both.running); assertEquals("http://127.0.0.1:3092/", both.url)
+            assertTrue(RemotePwaBootstrapRuntime.update("magpie", null).running)
+            assertEquals("http://127.0.0.1:3092/", RemotePwaBootstrapRuntime.url())
+            assertFalse(RemotePwaBootstrapRuntime.update("dsh", null).running); assertEquals(null, RemotePwaBootstrapRuntime.url())
+        } finally { RemotePwaBootstrapRuntime.resetForTest() }
+    }
+
     private fun newProxy(id: MagpieRemoteTls.Identity, upstream: Int): MagpieRemoteHttpsProxy {
         val icons = mapOf(MagpieRemotePwaAssets.ICON_192_PATH to byteArrayOf(1, 2, 3), MagpieRemotePwaAssets.ICON_512_PATH to byteArrayOf(4, 5, 6))
-        val proxy = MagpieRemoteHttpsProxy(upstream, MagpieRemoteTls.sslContext(id), id.caCert.encoded, "PUBLIC-PEM".toByteArray(), MagpieRemoteTls.fingerprint(id.caCert), icons)
+        val resources = MagpieRemotePwaAssets.httpsResources(id.caCert.encoded, "PUBLIC-PEM".toByteArray(), icons)
+        val proxy = MagpieRemoteHttpsProxy(upstream, MagpieRemoteTls.sslContext(id), resources, MagpieRemotePwaAssets.INJECT_TAG)
         proxy.start("127.0.0.1", 0)
         return proxy
     }
@@ -267,7 +308,10 @@ class MagpieRemotePwaTest {
                     out.write("data: one\n\n".toByteArray()); out.flush(); Thread.sleep(150); out.write("data: two\n\n".toByteArray()); out.flush(); return
                 }
                 when {
+                    target.startsWith("/?token=test-dsh-token") -> send(303, "See Other", "text/plain; charset=utf-8", "See Other".toByteArray(), "Location: ./\r\nSet-Cookie: dsh_session=ok; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n")
                     target == "/?k=good" || target.startsWith("/?k=test-only-key") -> send(303, "See Other", "text/plain; charset=utf-8", "See Other".toByteArray(), "Location: /\r\nSet-Cookie: magpie_session=abc; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax\r\n")
+                    path == "/manifest.webmanifest" && h("cookie").orEmpty().contains("dsh_session=ok") -> send(200, "OK", "application/manifest+json", "{\"name\":\"DSH Test Manifest\"}".toByteArray())
+                    path == "/" && h("cookie").orEmpty().contains("dsh_session=ok") -> send(200, "OK", "text/html; charset=utf-8", "<!doctype html><html><head><link rel=\"manifest\" href=\"./manifest.webmanifest\"></head><body>dsh-home</body></html>".toByteArray())
                     path == "/gziphtml" -> { val raw = "<html><body>gzip-home</body></html>".toByteArray(); val bo = ByteArrayOutputStream(); GZIPOutputStream(bo).use { it.write(raw) }; send(200, "OK", "text/html; charset=utf-8", bo.toByteArray(), "Content-Encoding: gzip\r\n") }
                     (path == "/" || path == "/gziphtml") && h("cookie").orEmpty().contains("magpie_session=abc") -> send(200, "OK", "text/html; charset=utf-8", "<!doctype html><html><body><h1>Magpie</h1></body></html>".toByteArray())
                     path == "/" -> send(401, "Unauthorized", "text/plain; charset=utf-8", "Unauthorized\n".toByteArray())

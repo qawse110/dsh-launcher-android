@@ -21,8 +21,8 @@ android {
         minSdk = 24
         targetSdk = 28
         // 300 > 历史所有包（曾临时用过 commit 计数到 248）：保证任何情况下可直接覆盖安装
-        versionCode = 334
-        versionName = "4.34.0"
+        versionCode = 335
+        versionName = "4.35.0"
     }
 
     buildTypes {

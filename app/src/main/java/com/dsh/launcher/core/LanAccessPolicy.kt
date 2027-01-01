@@ -91,7 +91,7 @@ object LanAccessPolicy {
 
     fun tailscaleEndpoint(candidate: Candidate): TailscaleEndpoint? {
         if (!candidate.isUp || candidate.isLoopback || !isTailscaleInterface(candidate.interfaceName) || !isTailscaleCgnat(candidate.ipv4)) return null
-        return TailscaleEndpoint(candidate.interfaceName, candidate.ipv4, "http://${candidate.ipv4}:$LAN_PORT/")
+        return TailscaleEndpoint(candidate.interfaceName, candidate.ipv4, "https://${candidate.ipv4}:$LAN_PORT/")
     }
 
     private fun allowedInterface(name: String): Boolean {

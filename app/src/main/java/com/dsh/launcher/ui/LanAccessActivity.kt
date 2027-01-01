@@ -44,6 +44,7 @@ class LanAccessActivity : AppCompatActivity() {
                 onConfirmEnable = { confirmEnable() },
                 onCopyFixed = { copyFixedUrl() },
                 onCopyTailscale = { copyTailscaleUrl() },
+                onCopyTailscaleBootstrap = { copyTailscaleBootstrap() },
             )
         }
     }
@@ -80,6 +81,7 @@ class LanAccessActivity : AppCompatActivity() {
             tailscaleRelayRunning = st.tailscaleRelayRunning,
             tailscaleError = st.tailscaleError,
             tailscaleActiveConnections = st.tailscaleActiveConnections,
+            tailscaleBootstrapUrl = st.tailscaleBootstrapUrl,
             error = st.error,
             mdnsError = st.mdnsError,
             busy = busy,
@@ -125,7 +127,7 @@ class LanAccessActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 busy = false
                 notice = when {
-                    enable && ok -> "访问已开启；连接 Wi-Fi 后自动发布固定 .local 地址，Tailscale 在线时自动增加其专属入口。"
+                    enable && ok -> "访问已开启；Wi-Fi 使用固定 .local 地址，Tailscale 在线时自动发布 HTTPS PWA 入口。首次在远程设备使用请先复制根证书引导地址并信任本机根 CA。"
                     enable -> "开启未完成：" + (st?.error ?: "启动流程可能正忙，请稍后重试")
                     ok -> "局域网入口已关闭；手机本机访问保持可用。"
                     else -> "关闭时遇到异常，请重试。"
@@ -140,7 +142,18 @@ class LanAccessActivity : AppCompatActivity() {
         val url = st.tailscaleUrl ?: return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         runCatching { cm.setPrimaryClip(ClipData.newPlainText("DSH Tailscale 地址", url)) }
-        notice = "Tailscale 地址已复制：$url（仅同一 tailnet 且 ACL 允许的对端可达，需单独配对）"
+        notice = "Tailscale HTTPS 地址已复制：$url（仅同一 tailnet 且 ACL 允许的对端可达；首次需先信任根证书引导页提供的本机根 CA，并单独完成 DSH 官方配对/登录。登录后才能安装为网页应用）"
+        refresh()
+    }
+
+    /** 只复制公开根证书引导地址，不含任何 DSH 登录令牌或 cookie；供 Tailscale HTTPS/PWA 首次信任使用。 */
+    private fun copyTailscaleBootstrap() {
+        val st = runCatching { LanAccessRuntime.status(this) }.getOrNull() ?: return
+        val url = st.tailscaleBootstrapUrl
+        if (url == null) { notice = "根证书引导页当前未运行；请确认 Tailscale 在线、DSH 已就绪且局域网访问已开启。"; refresh(); return }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        runCatching { cm.setPrimaryClip(ClipData.newPlainText("DSH 根证书引导（公开）", url)) }
+        notice = "已复制根证书引导地址（公开、不含登录令牌）：$url 。请先在该远程设备安装并信任根证书，再打开 Tailscale HTTPS 地址并完成 DSH 官方配对；认证后即可从浏览器安装 DSH 应用。"
         refresh()
     }
 
