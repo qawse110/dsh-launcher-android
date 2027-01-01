@@ -8,6 +8,9 @@ object MagpieRemotePwaAssets {
     const val CA_CERT_PATH = "/magpie-ca.crt"
     const val CA_PEM_PATH = "/magpie-ca.pem"
     const val BOOTSTRAP_PORT = 3092
+    const val ICON_180_PATH = "/magpie-pwa-icon-180.png"
+    const val ICON_192_PATH = "/magpie-pwa-icon-192.png"
+    const val ICON_512_PATH = "/magpie-pwa-icon-512.png"
 
     val manifestJson: ByteArray = """
 {
@@ -23,8 +26,9 @@ object MagpieRemotePwaAssets {
   "background_color": "#f4f4f6",
   "theme_color": "#f4f4f6",
   "icons": [
-    { "src": "/icons/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    { "src": "/magpie-pwa-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/magpie-pwa-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/magpie-pwa-icon-180.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
   ]
 }
 """.trimIndent().toByteArray(Charsets.UTF_8)

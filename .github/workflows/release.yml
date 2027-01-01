@@ -75,7 +75,7 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - Magpie 远程入口升级为仅 Tailscale 的可安装 PWA：原有 100.x:3091 改为本机终止 TLS 的 HTTPS 反向代理，叠加 standalone manifest、512 图标元数据、网络直通 Service Worker 与注册脚本；仅绑定在线 tailscale0 IPv4，仍回源 127.0.0.1 的 Magpie，不开放 Wi-Fi、FRP、公网、mDNS 或通配地址。
+          - Magpie 远程入口升级为仅 Tailscale 的可安装 PWA：原有 100.x:3091 改为本机终止 TLS 的 HTTPS 反向代理，叠加 standalone manifest、实际生成的 192+512+180 PNG 图标、网络直通 Service Worker 与注册脚本；仅绑定在线 tailscale0 IPv4，仍回源 127.0.0.1 的 Magpie，不开放 Wi-Fi、FRP、公网、mDNS 或通配地址。
           - 启动器在本机生成私有根 CA 与仅含当前 Tailscale IP SAN 的服务器证书，CA/叶私钥整包以 AndroidKeyStore AES-256-GCM 加密保存；IP 变化只续签叶证书。新增 3092 公开引导页，仅提供根证书下载、指纹与步骤，不代理 Magpie、不含登录 key。
           - 首次使用需在每台远程设备显式安装并信任本机根 CA，之后重新打开启动器复制的 HTTPS 链接并选择安装应用。登录 Cookie 由 Magpie 签发并补充 Secure；根 CA 跨密钥轮换保持稳定，重置网页 key 会使旧链接和登录会话失效。用户应在客户端信任此根 CA 期间仅将该手机视为可信管理设备。
           - 升级注意：v4.33 的旧 HTTP 远程链接不再可用，请在设置页重新复制 HTTPS 链接。原有远程访问默认关闭；关闭会撤下 3091/3092 并恢复本机 Magpie 模式。持有远程链接仍等同 Magpie 配置权限，请勿公开分享。

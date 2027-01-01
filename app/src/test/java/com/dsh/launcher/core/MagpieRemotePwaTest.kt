@@ -62,7 +62,13 @@ class MagpieRemotePwaTest {
             assertTrue(manifest.header("content-type").orEmpty().startsWith("application/manifest+json"))
             assertTrue(manifest.text.contains("\"display\": \"standalone\""))
             assertTrue(manifest.text.contains("\"512x512\""))
+            assertTrue(manifest.text.contains("\"192x192\""))
+            assertTrue(manifest.text.contains("\"/magpie-pwa-icon-192.png\"") && manifest.text.contains("\"/magpie-pwa-icon-512.png\""))
             assertTrue(manifest.text.contains("\"start_url\": \"/\""))
+            val icon192 = tlsRawCall(id, proxy, "GET /magpie-pwa-icon-192.png HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            val icon512 = tlsRawCall(id, proxy, "GET /magpie-pwa-icon-512.png HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assertEquals(200, icon192.first.code); assertEquals("image/png", icon192.first.header("content-type")); assertEquals(listOf<Byte>(1, 2, 3), icon192.second.toList())
+            assertEquals(200, icon512.first.code); assertEquals("image/png", icon512.first.header("content-type")); assertEquals(listOf<Byte>(4, 5, 6), icon512.second.toList())
             val sw = tlsCall(id, proxy, "GET /magpie-pwa-sw.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             assertEquals(200, sw.code)
             assertEquals("/", sw.header("service-worker-allowed"))
@@ -146,7 +152,8 @@ class MagpieRemotePwaTest {
     }
 
     private fun newProxy(id: MagpieRemoteTls.Identity, upstream: Int): MagpieRemoteHttpsProxy {
-        val proxy = MagpieRemoteHttpsProxy(upstream, MagpieRemoteTls.sslContext(id), id.caCert.encoded, "PUBLIC-PEM".toByteArray(), MagpieRemoteTls.fingerprint(id.caCert))
+        val icons = mapOf(MagpieRemotePwaAssets.ICON_192_PATH to byteArrayOf(1, 2, 3), MagpieRemotePwaAssets.ICON_512_PATH to byteArrayOf(4, 5, 6))
+        val proxy = MagpieRemoteHttpsProxy(upstream, MagpieRemoteTls.sslContext(id), id.caCert.encoded, "PUBLIC-PEM".toByteArray(), MagpieRemoteTls.fingerprint(id.caCert), icons)
         proxy.start("127.0.0.1", 0)
         return proxy
     }

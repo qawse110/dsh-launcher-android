@@ -97,12 +97,18 @@ object MagpieRemoteRuntime {
             return last
         }
         val r = try {
+            val pwaIcons = linkedMapOf(
+                MagpieRemotePwaAssets.ICON_180_PATH to app.assets.open("magpie-pwa-icon-180.png").use { it.readBytes() },
+                MagpieRemotePwaAssets.ICON_192_PATH to app.assets.open("magpie-pwa-icon-192.png").use { it.readBytes() },
+                MagpieRemotePwaAssets.ICON_512_PATH to app.assets.open("magpie-pwa-icon-512.png").use { it.readBytes() },
+            )
             MagpieRemoteHttpsProxy(
                 upstreamPort = webPort,
                 sslContext = MagpieRemoteTls.sslContext(identity),
                 caDer = identity.caCert.encoded,
                 caPem = MagpieRemoteTls.caPem(identity.caCert).toByteArray(Charsets.US_ASCII),
                 caFingerprint = MagpieRemoteTls.fingerprint(identity.caCert),
+                pwaIcons = pwaIcons,
             )
         } catch (t: Throwable) {
             last = Status(true, false, ts.ipv4, webPort, null, "无法准备远程 HTTPS：" + (t.message ?: t.javaClass.simpleName).take(100))

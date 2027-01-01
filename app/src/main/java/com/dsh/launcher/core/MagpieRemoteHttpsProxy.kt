@@ -28,6 +28,7 @@ class MagpieRemoteHttpsProxy(
     private val caDer: ByteArray,
     private val caPem: ByteArray,
     private val caFingerprint: String,
+    private val pwaIcons: Map<String, ByteArray> = emptyMap(),
     private val maxConnections: Int = 64,
 ) {
     @Volatile private var running = false
@@ -145,7 +146,10 @@ class MagpieRemoteHttpsProxy(
             MagpieRemotePwaAssets.REGISTER_PATH -> { body = MagpieRemotePwaAssets.registerJs; type = "text/javascript; charset=utf-8"; cache = "no-cache"; extra = "" }
             MagpieRemotePwaAssets.CA_CERT_PATH -> { body = caDer; type = "application/x-x509-ca-cert"; cache = "no-store"; extra = "Content-Disposition: attachment; filename=\"magpie-remote-ca.crt\"\r\n" }
             MagpieRemotePwaAssets.CA_PEM_PATH -> { body = caPem; type = "application/x-pem-file"; cache = "no-store"; extra = "" }
-            else -> return false
+            else -> {
+                val icon = pwaIcons[req.path] ?: return false
+                body = icon; type = "image/png"; cache = "no-cache"; extra = ""
+            }
         }
         val head = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nCache-Control: $cache\r\n$extra" +
             "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
