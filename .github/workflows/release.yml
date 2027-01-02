@@ -75,11 +75,11 @@ jobs:
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           printf "## DshLauncher %s\n\n" "$GITHUB_REF_NAME" > "$NOTES_FILE"
           cat <<'EOF' >> "$NOTES_FILE"
-          - 修复已安装 DSH PWA 出现 forbidden/无法启动（覆盖受限 non-owner 与 Host fence 两条可验证路径，具体用户失败头部/会话未直接抓取）：官方远程配对得到受限 non-owner 会话，DSH 的共享 Fetch 路由会返回403 forbidden；此前界面只给不含令牌的基础地址并引导官方配对，未区分其与所有者会话。启动器不会绕过或提升该权限。
-          - 局域网访问页新增「复制所有者登录链接（含临时令牌）」：仅用户显式点击后，将当前 DSH 进程的临时 HTTPS 所有者登录链接写入系统剪贴板；令牌只读入内存，不写启动器日志、偏好、状态或持久文件。链接等同 DSH 所有者权限，可访问工作区、文件、终端与凭据，仅用于自己的受信设备，勿公开分享或留在共享剪贴板；令牌随 DSH 重启失效，已换取 Cookie 沿用 DSH 官方期限。
-          - DSH Tailscale HTTPS 反代规范化上游 Host 为当前 <Tailscale IP>:3090，原 Host 仅转入 X-Forwarded-Host，覆盖 HTTP 与 WebSocket Upgrade，避免安装后的 Host 表示触发受信 Host 拒绝；Magpie 入口保持原行为，不修改 Cookie 或删除 Origin。
-          - 正确使用：自己的设备先信任根 CA，再在准备安装 DSH 应用的同一浏览器环境打开所有者登录链接并确认正常进入 DeepSeek Harness，然后安装/返回应用图标；已有普通配对会话的设备先打开该链接，若浏览器不共享 Cookie 需在同一环境重装。官方配对仍适用于受限设备。Wi-Fi 固定 HTTP 入口保持不变，不宣称可安装。
-          - 验证：离线全量 56 套件 / 349 项测试通过，新增令牌最后公告解析、仅 HTTPS 合成与 HTTP/WS Host 规范化测试；正式签名验证包的真机所有者链接、Host 规范化、Chromium 独立应用模式与发布记录见 README。
+          - 修复 Android Edge 已安装 DSH 应用冷启动只显示 forbidden/无法打开：同一 Edge 普通标签打开所有者登录链接正常，卸载重装仍失败。v4.37.0 仅针对 DSH Tailscale HTTPS 3090 的冷启动根导航增加零秘密同源桥接，让浏览器自行重发同源根请求；用户在其 Android Edge 实机确认修复。不修改或放宽 DSH 认证、Cookie/SameSite、Host/Origin 或 API/WebSocket 检查，不删除或伪造 Sec-Fetch-* 请求头。
+          - 桥接仅在 Host 精确为当前 Tailscale authority、Origin 缺失或精确同源、GET / 且 Sec-Fetch-Site= cross-site、Mode=navigate、Dest=document 时返回不含 Cookie、令牌、页面数据或内联脚本的静态过渡页；同源顶层导航到保留参数时由本机303清理回根地址，最终页面与会话仍由 DSH 决定。其他路径、token 登录、API、WebSocket、错误 Host/Origin 及非导航请求均原样透传。仅 DSH Tailscale 3090 启用，Magpie、Wi-Fi HTTP 与 FRP 不变。
+          - 升级建议：v4.36.0 及之后使用相同正式签名，可直接覆盖安装本 APK。安装后保持已有 DSH 远程配置与已安装应用图标，完全停止 Edge 后从应用图标冷启动即可验证；无需在普通浏览器中反复打开所有者链接。
+          - 边界：本轮真机结论来自用户 Android Edge 实机反馈；803SH 上的根 CA 手动信任流程仍未完成实测（临时 root/系统注入不被视为通过）。未修改或绕过 DSH 权限，官方配对 non-owner 的受限路由仍受 DSH 自身权限约束。
+          - 验证：离线全量 57 套件 / 353 项测试通过（0 failed / 0 errors / 0 skipped），覆盖零秘密跳板、303 清理、最终请求头不改写、无会话仍401及跨站 API/错 Host/Origin/token/查询/非导航不桥接；官方签名验证包已检查签名、大小与哈希，完整实测记录见 README。
 
 
 

@@ -6,7 +6,7 @@
 
 **不需要 Termux、不需要外部 Node**；联网用于 npm 首次安装与后续更新，以及可选的 Magpie 在线安装与更新。
 
-- 包名 `com.dsh.launcher` · 当前源码版本 **v4.37.0**（versionCode 337，**候选修复，未创建公开 Release**；Android Edge 已安装应用冷启动的同源桥接及离线门禁完成，真实已安装应用待实机确认。公开 Latest 仍是 v4.36.0）
+- 包名 `com.dsh.launcher` · 当前版本 **v4.37.0**（versionCode 337；修复 Android Edge 已安装 DSH 应用冷启动 forbidden：仅对 DSH Tailscale 3090 的跨站顶层根启动返回零秘密同源跳板，不改 DSH 认证或 Cookie；用户实机确认修复）
 - 适配基线：**DSH 0.3.0-rc.4** · 内置 Node **24.24.0**（`^24.22.3 || >=26.13.1`）；版本信息统一在 `app/src/main/assets/dsh-runtime.json`，由 Kotlin 与安装脚本共同读取
 - 架构：AGP 9.5.3 / Kotlin(Compose 插件) 2.5.0 / Gradle 9.9.3 · JDK 21 · minSdk 24 / targetSdk 28 / compileSdk 37.2（buildTools 37.0.0）
 
@@ -231,13 +231,13 @@ Magpie 不再是随 APK 携带的固定二进制，也不出现在首装页或�
 
 
 
-## v4.37.0 Android Edge 已安装应用冷启动同源桥接（候选，versionCode 337）
+## v4.37.0 修复 Android Edge 已安装 DSH 应用冷启动 forbidden（versionCode 337）
 
-- **用户实机事实**：用户设备为 Android Edge。升级到 v4.36.0 后卸载重装，同一 Edge 浏览器的普通标签打开所有者登录链接正常，已安装的应用仍只显示 forbidden 或无法打开。这排除了旧安装图标未升级这一单一解释；v4.36.0 关于“官方配对 non-owner 或 Host”的说明仅是已覆盖的候选路径，不是本机已验证的唯一根因，不能据其宣布本问题已解决。
-- **实现边界**：DSH 登录 Cookie 为 `SameSite=Strict`，Android 已安装 Chromium 应用的首个根文档可能被浏览器标为 `Sec-Fetch-Site: cross-site` 并扣住 Cookie。新增 [DshPwaLaunchBridge.kt](app/src/main/java/com/dsh/launcher/core/DshPwaLaunchBridge.kt) 与 [MagpieRemoteHttpsProxy.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteHttpsProxy.kt) 的可选桥接：只对 Host 精确为当前 Tailscale authority、Origin 缺失或精确同源、`GET /` 且精确满足 `cross-site/navigate/document` 的冷启动根请求，返回无 Cookie、无令牌、无内联脚本的静态 HTML 与同源外部脚本，转到保留地址；仅同源顶层导航到 `/?__dsh_launcher_resume=1` 时由本机 303 清理到 `/`。最终请求由浏览器自然设置同源元数据并原样交给 DSH，是否登录仍由 DSH 判断；不改 DSH 包、Cookie/SameSite、不删除或伪造请求头。其他路径、API、WebSocket、token 登录、非导航请求、错误 Host/Origin 均原样透传。仅 [LanAccessRuntime.kt](app/src/main/java/com/dsh/launcher/core/LanAccessRuntime.kt) 的 DSH Tailscale 3090 启用，Magpie 3091、Wi-Fi 与 FRP 不变。
+- **用户实机事实与确认**：用户设备为 Android Edge。升级到 v4.36.0 后卸载重装，同一 Edge 浏览器的普通标签打开所有者登录链接正常，已安装的应用仍只显示 forbidden 或无法打开，排除了旧安装图标未升级这一单一解释。v4.36.0 关于“官方配对 non-owner 或 Host”的说明只是覆盖的候选路径，不是本问题根因。v4.37.0 官方签名验证包交付用户后，用户在其 Android Edge 已安装应用上实测并确认“修复完成”。这以用户实机反馈为依据；本机未独立捕获用户设备的原始 Fetch Metadata 请求头。
+- **实现边界**：DSH 登录 Cookie 为 `SameSite=Strict`，Android 已安装 Chromium 应用的首个根文档可能被浏览器标为 `Sec-Fetch-Site: cross-site` 并扣住 Cookie（机制依据 Android Chromium 上游报告及代理请求模拟；用户确认验证包生效后据此修复）。新增 [DshPwaLaunchBridge.kt](app/src/main/java/com/dsh/launcher/core/DshPwaLaunchBridge.kt) 与 [MagpieRemoteHttpsProxy.kt](app/src/main/java/com/dsh/launcher/core/MagpieRemoteHttpsProxy.kt) 的可选桥接：只对 Host 精确为当前 Tailscale authority、Origin 缺失或精确同源、`GET /` 且精确满足 `cross-site/navigate/document` 的冷启动根请求，返回无 Cookie、无令牌、无内联脚本的静态 HTML 与同源外部脚本，转到保留地址；仅同源顶层导航到 `/?__dsh_launcher_resume=1` 时由本机 303 清理到 `/`。最终请求由浏览器自然设置同源元数据并原样交给 DSH，是否登录仍由 DSH 判断；不改 DSH 包、Cookie/SameSite、不删除或伪造请求头。其他路径、API、WebSocket、token 登录、非导航请求、错误 Host/Origin 均原样透传。仅 [LanAccessRuntime.kt](app/src/main/java/com/dsh/launcher/core/LanAccessRuntime.kt) 的 DSH Tailscale 3090 启用，Magpie 3091、Wi-Fi 与 FRP 不变。
 - **离线验证**：全量 **57 套件 / 353 项测试通过，0 failed / 0 errors / 0 skipped**；新增纯分类单测及真实 TLS 代理正反测试，验证零秘密跳板、303 清理、同源头不被改写、无会话仍401、跨站 API、错 Host/Origin、token/其他查询、重复头、带正文/Upgrade、保留地址跨站与非导航请求均不桥接；同时保留 v4.36.0 的 349 项既有回归。
-- **官方签名验证包（仅 artifact，无 tag/Release）**：提交 `8d6993b837e0aa8522c1dd7daec4b520451d872d`，[验证构建 run 53253718134](https://github.com/qawse110/dsh-launcher-android/actions/runs/53253718134) 的 `workflow_dispatch/publish_release=false` 已成功，artifact `app-release-signed-apk` 的 ZIP 为 86,165,185 字节；解压并校验 ZIP 完整后，`DshLauncher-v4.37.0.apk` 为 **87,671,662 字节**，SHA-256 `339f1a7c8c859c13a79c6470a08d8d481de801268dc780eb331c98d40a6a31c6`。`apksigner` v2 验证通过，签名证书 SHA-256 仍为 `ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3`；该包已覆盖安装到 803SH，版本为 4.37.0/versionCode 337。该包不创建 GitHub Release，不是 Latest。
-- **尚未闭环的真机验证**：803SH（Android 11、arm64、Edge 159）起初可用普通 Edge 打开远程 HTTPS；但设备没有已完成的根 CA 信任。尝试在 Android 设置中手动安装公开的根证进入文件选择器，未能选中文件；临时 root 写入用户 CA 及仅用于测试的 CA bind mount 后，Edge 仍返回 `NET::ERR_CERT_AUTHORITY_INVALID`，因此**手动根 CA 信任流程仍未实测**，root 注入也不算通过。未能在可信证书的真实 Android Edge 中完成“普通标签正常 → 安装应用 → 强制停止 → 图标冷启动”的闭环，也未采集到已安装 Edge 的真实 `Sec-Fetch-Site` 请求头或确认其与普通浏览器共享 Cookie。故不创建 v4.37.0 标签/公开 Release；需在用户自己的、已信任根 CA 的 Android Edge 安装此签名验证包并从应用图标冷启动至少两次确认。
+- **发布前官方签名验证包（仅 artifact，无 tag/Release）**：提交 `8d6993b837e0aa8522c1dd7daec4b520451d872d`，[验证构建 run 53253718134](https://github.com/qawse110/dsh-launcher-android/actions/runs/53253718134) 的 `workflow_dispatch/publish_release=false` 已成功，artifact `app-release-signed-apk` 的 ZIP 为 86,165,185 字节；解压并校验 ZIP 完整后，`DshLauncher-v4.37.0.apk` 为 **87,671,662 字节**，SHA-256 `339f1a7c8c859c13a79c6470a08d8d481de801268dc780eb331c98d40a6a31c6`。`apksigner` v2 验证通过，签名证书 SHA-256 仍为 `ed29b3cf57b842c23dc259166f133e4d50e81471af61acdeb544167f818c3cf3`；该包已覆盖安装到 803SH，版本为 4.37.0/versionCode 337。该包不创建 GitHub Release，不是 Latest。
+- **尚未闭环的真机验证**：803SH（Android 11、arm64、Edge 159）起初可用普通 Edge 打开远程 HTTPS；但设备没有已完成的根 CA 信任。尝试在 Android 设置中手动安装公开的根证进入文件选择器，未能选中文件；临时 root 写入用户 CA 及仅用于测试的 CA bind mount 后，Edge 仍返回 `NET::ERR_CERT_AUTHORITY_INVALID`，因此**手动根 CA 信任流程仍未实测**，root 注入也不算通过。未能在可信证书的真实 Android Edge 中完成“普通标签正常 → 安装应用 → 强制停止 → 图标冷启动”的闭环，也未采集到已安装 Edge 的真实 `Sec-Fetch-Site` 请求头或确认其与普通浏览器共享 Cookie。这是本机测试环境的限制；用户在自己的 Android Edge 上完成实测后，正式发布 v4.37.0。根 CA 手动信任流程在 803SH 上仍不算已验证。
 
 ## v4.36.0 为已安装 DSH PWA 的 forbidden / 无法启动提供候选路径（versionCode 336，真实安装应用未闭环）
 
