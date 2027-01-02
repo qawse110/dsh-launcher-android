@@ -197,6 +197,118 @@ class MagpieRemotePwaTest {
         } finally { RemotePwaBootstrapRuntime.resetForTest() }
     }
 
+    @Test fun dshColdLaunchBounceUsesOnlyZeroSecretSameOriginBootstrapAndPreservesUpstreamGate() {
+        val id = MagpieRemoteTls.issue("100.75.56.41")
+        val fake = FakeMagpie()
+        val canonical = "100.75.56.41:3090"
+        val proxy = MagpieRemoteHttpsProxy(
+            fake.port, MagpieRemoteTls.sslContext(id), DshRemotePwaAssets.httpsResources(), DshRemotePwaAssets.INJECT_TAG,
+            canonicalAuthority = canonical, coldLaunchBridge = DshPwaLaunchBridge(canonical),
+        )
+        proxy.start("127.0.0.1", 0)
+        try {
+            // 模拟 Android 已安装应用从桌面图标冷启动：首个根文档是 cross-site，Strict Cookie 被浏览器扣住。
+            val before = fake.requests.size
+            val cold = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nAccept: text/html\r\n\r\n")
+            assertEquals(200, cold.code)
+            assertEquals("no-store", cold.header("cache-control"))
+            assertTrue(cold.header("content-security-policy").orEmpty().contains("script-src 'self'"))
+            assertFalse(cold.header("content-security-policy").orEmpty().contains("unsafe-inline"))
+            assertTrue(cold.text.contains(DshPwaLaunchBridge.RESUME_TARGET))
+            assertTrue(cold.text.contains("<script src=\"/dsh-pwa-resume.js\"></script>"))
+            assertFalse(cold.text.contains("dsh-home") || cold.text.contains("{{SECRET"))
+            assertNull(cold.header("set-cookie"))
+            assertEquals(before, fake.requests.size)
+
+            // 跳板自身的同源外部脚本只做一次地址替换，不需要令牌、Cookie 或上游。
+            val js = tlsCall(id, proxy, "GET /dsh-pwa-resume.js HTTP/1.1\r\nHost: $canonical\r\n\r\n")
+            assertEquals(200, js.code)
+            assertTrue(js.text.contains("location.replace('/?__dsh_launcher_resume=1')"))
+            assertEquals(before, fake.requests.size)
+
+            // 同一保留参数若仍跨站返回，不循环跳转、不重定向，交回 DSH（此处无会话所以是 401）。
+            val markerCross = tlsCall(id, proxy, "GET /?__dsh_launcher_resume=1 HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n")
+            assertEquals(401, markerCross.code); assertFalse(markerCross.text.contains("dsh-pwa-resume.js"))
+            assertEquals(before + 1, fake.requests.size)
+            assertEquals("/?__dsh_launcher_resume=1", fake.requests.last().target)
+
+            // 浏览器从跳板发起同源导航后，本机只清理保留参数，回到干净根地址。
+            val marker = tlsCall(id, proxy, "GET /?__dsh_launcher_resume=1 HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nCookie: cold-launch-test-session\r\n\r\n")
+            assertEquals(303, marker.code); assertEquals("/", marker.header("location")); assertEquals("no-store", marker.header("cache-control")); assertNull(marker.header("set-cookie"))
+            assertEquals(before + 1, fake.requests.size)
+
+            // 最终根请求由浏览器自然产生 same-origin 元数据并带 Cookie；代理不改写 DSH 看到的这些头。
+            val home = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nCookie: cold-launch-test-session\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\n\r\n")
+            assertEquals(200, home.code); assertEquals("installable", home.header("x-remote-pwa"))
+            assertTrue(home.text.contains("dsh-cold-launch-home")); assertTrue(home.text.contains("dsh-pwa-register.js"))
+            assertEquals(before + 2, fake.requests.size)
+            val final = fake.requests.last()
+            assertEquals("/", final.target); assertEquals(canonical, final.header("host")); assertEquals("https", final.header("x-forwarded-proto"))
+            assertEquals("same-origin", final.header("sec-fetch-site")); assertEquals("navigate", final.header("sec-fetch-mode")); assertEquals("document", final.header("sec-fetch-dest"))
+            assertEquals("cold-launch-test-session", final.header("cookie")); assertNull(final.header("origin"))
+            assertEquals("identity", final.header("accept-encoding"))
+
+            // 连桥接后的正常请求也不会被放行：没有 DSH 会话仍是 DSH 自己的 401，不是本地成功页。
+            val unauth = tlsCall(id, proxy, "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n")
+            assertEquals(401, unauth.code); assertFalse(unauth.text.contains("dsh-pwa-resume.js"))
+            assertEquals("/", fake.requests.last().target); assertEquals(before + 3, fake.requests.size)
+        } finally { proxy.stop(); fake.stop() }
+    }
+
+    @Test fun dshColdLaunchBounceFailsClosedForOtherMethodsPathsOriginsQueriesAndNonNavigations() {
+        val id = MagpieRemoteTls.issue("100.75.56.41")
+        val fake = FakeMagpie()
+        val canonical = "100.75.56.41:3090"
+        val proxy = MagpieRemoteHttpsProxy(
+            fake.port, MagpieRemoteTls.sslContext(id), DshRemotePwaAssets.httpsResources(), DshRemotePwaAssets.INJECT_TAG,
+            canonicalAuthority = canonical, coldLaunchBridge = DshPwaLaunchBridge(canonical),
+        )
+        proxy.start("127.0.0.1", 0)
+        try {
+            fun get(target: String, extra: String = "", host: String = canonical) =
+                "GET $target HTTP/1.1\r\nHost: $host\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\n$extra\r\n"
+            val negative = linkedMapOf(
+                "other path" to get("/api/echo"),
+                "POST root" to "POST / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0\r\n\r\n",
+                "HEAD root" to "HEAD / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+                "GET with declared body" to get("/", "Content-Length: 0\r\n"),
+                "GET with transfer encoding" to "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                "wrong host" to get("/", host = "attacker.example"),
+                "foreign origin" to get("/", "Origin: https://attacker.example\r\n"),
+                "opaque origin" to get("/", "Origin: null\r\n"),
+                "owner token exchange" to get("/?token=test-dsh-token"),
+                "unknown query" to get("/?foo=1"),
+                "same-origin root" to get("/").replace("Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-origin"),
+                "same-site root" to get("/").replace("Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-site"),
+                "direct navigation" to get("/").replace("Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: none"),
+                "missing fetch mode" to "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+                "fetch mode mislabels navigation" to get("/").replace("Sec-Fetch-Mode: navigate", "Sec-Fetch-Mode: no-cors"),
+                "missing fetch dest" to "GET / HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+                "fetch dest mislabels document" to get("/").replace("Sec-Fetch-Dest: document", "Sec-Fetch-Dest: empty"),
+                "cross-site marker" to get("/?__dsh_launcher_resume=1"),
+                "same-origin marker as image" to get("/?__dsh_launcher_resume=1").replace("Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-origin").replace("Sec-Fetch-Dest: document", "Sec-Fetch-Dest: image"),
+                "same-origin marker without mode" to "GET /?__dsh_launcher_resume=1 HTTP/1.1\r\nHost: $canonical\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: document\r\n\r\n",
+                "duplicate host" to get("/", "Host: $canonical\r\n"),
+                "duplicate fetch metadata" to get("/", "Sec-Fetch-Site: same-origin\r\n"),
+                "upgrade root" to get("/", "Connection: Upgrade\r\nUpgrade: h2c\r\n"),
+            )
+            var expected = fake.requests.size
+            for ((name, request) in negative) {
+                val result = tlsCall(id, proxy, request)
+                assertEquals(name + " must reach upstream", expected + 1, fake.requests.size.also { expected = it })
+                assertFalse(name + " must not get the bootstrap", result.text.contains("dsh-pwa-resume.js"))
+                assertFalse(name + " must not redirect to root", result.code == 303 && result.header("location") == "/")
+                if (name == "other path" || name == "owner token exchange") assertTrue(name, result.code == 200 || result.code == 303)
+                else assertTrue(name + " unexpected status " + result.code, result.code == 401 || result.code == 404)
+            }
+            // 请求头不被桥接器删改，错误 Host/Origin 仍原样抵达已规范化的 DSH 入口，由 DSH 自己拒绝。
+            assertTrue(fake.requests.any { it.header("x-forwarded-host") == "attacker.example" })
+            assertTrue(fake.requests.any { it.header("origin") == "https://attacker.example" })
+            assertTrue(fake.requests.any { it.target == "/?token=test-dsh-token" })
+            assertTrue(fake.requests.any { it.header("sec-fetch-site") == "same-origin" })
+        } finally { proxy.stop(); fake.stop() }
+    }
+
     private fun newProxy(id: MagpieRemoteTls.Identity, upstream: Int): MagpieRemoteHttpsProxy {
         val icons = mapOf(MagpieRemotePwaAssets.ICON_192_PATH to byteArrayOf(1, 2, 3), MagpieRemotePwaAssets.ICON_512_PATH to byteArrayOf(4, 5, 6))
         val resources = MagpieRemotePwaAssets.httpsResources(id.caCert.encoded, "PUBLIC-PEM".toByteArray(), icons)
@@ -317,6 +429,7 @@ class MagpieRemotePwaTest {
                     target.startsWith("/?token=test-dsh-token") -> send(303, "See Other", "text/plain; charset=utf-8", "See Other".toByteArray(), "Location: ./\r\nSet-Cookie: dsh_session=ok; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n")
                     target == "/?k=good" || target.startsWith("/?k=test-only-key") -> send(303, "See Other", "text/plain; charset=utf-8", "See Other".toByteArray(), "Location: /\r\nSet-Cookie: magpie_session=abc; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax\r\n")
                     path == "/manifest.webmanifest" && h("cookie").orEmpty().contains("dsh_session=ok") -> send(200, "OK", "application/manifest+json", "{\"name\":\"DSH Test Manifest\"}".toByteArray())
+                    path == "/" && h("cookie") == "cold-launch-test-session" -> send(200, "OK", "text/html; charset=utf-8", "<!doctype html><html><head><link rel=\"manifest\" href=\"./manifest.webmanifest\"></head><body>dsh-cold-launch-home</body></html>".toByteArray())
                     path == "/" && h("cookie").orEmpty().contains("dsh_session=ok") -> send(200, "OK", "text/html; charset=utf-8", "<!doctype html><html><head><link rel=\"manifest\" href=\"./manifest.webmanifest\"></head><body>dsh-home</body></html>".toByteArray())
                     path == "/gziphtml" -> { val raw = "<html><body>gzip-home</body></html>".toByteArray(); val bo = ByteArrayOutputStream(); GZIPOutputStream(bo).use { it.write(raw) }; send(200, "OK", "text/html; charset=utf-8", bo.toByteArray(), "Content-Encoding: gzip\r\n") }
                     (path == "/" || path == "/gziphtml") && h("cookie").orEmpty().contains("magpie_session=abc") -> send(200, "OK", "text/html; charset=utf-8", "<!doctype html><html><body><h1>Magpie</h1></body></html>".toByteArray())

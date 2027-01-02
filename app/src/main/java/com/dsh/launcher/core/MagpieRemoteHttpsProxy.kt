@@ -36,6 +36,8 @@ class MagpieRemoteHttpsProxy(
     private val injectedHtmlTag: String? = null,
     /** DSH 等上游需要固定可信 authority 时，仅在回环转发层规范化 Host；null 保持原始 Host。 */
     private val canonicalAuthority: String? = null,
+    /** 仅 DSH Tailscale 入口启用冷启动同源桥接；默认 null，Magpie 等入口完全保持原行为。 */
+    private val coldLaunchBridge: DshPwaLaunchBridge? = null,
     private val maxConnections: Int = 64,
 ) {
     init {
@@ -99,6 +101,7 @@ class MagpieRemoteHttpsProxy(
             val head = readHead(cin, 64 * 1024) ?: return
             val req = Request.parse(head) ?: run { sendSimple(cout, 400, "Bad Request", "Bad request\n"); return }
             if (serveLocal(req, cout)) return
+            if (serveColdLaunch(req, cout)) return
             val up = Socket()
             upstream = up
             up.tcpNoDelay = true
@@ -157,6 +160,27 @@ class MagpieRemoteHttpsProxy(
         out.write(head.toByteArray(Charsets.ISO_8859_1))
         if (req.method != "HEAD") out.write(body)
         out.flush()
+        return true
+    }
+
+    /** 冷启动只返回静态跳板或清理本机保留参数；不调用上游、不设置 Cookie、不接触任何认证信息。 */
+    private fun serveColdLaunch(req: Request, out: OutputStream): Boolean {
+        val action = coldLaunchBridge?.classify(req) ?: return false
+        when (action) {
+            DshPwaLaunchBridge.Action.BOUNCE -> {
+                val body = DshPwaLaunchBridge.bootstrapHtml
+                val head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.size + "\r\n" +
+                    "Cache-Control: no-store\r\nPragma: no-cache\r\n" +
+                    "Content-Security-Policy: default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n" +
+                    "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+                out.write(head.toByteArray(Charsets.ISO_8859_1)); out.write(body); out.flush()
+            }
+            DshPwaLaunchBridge.Action.RESUME -> {
+                val head = "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nCache-Control: no-store\r\n" +
+                    "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+                out.write(head.toByteArray(Charsets.ISO_8859_1)); out.flush()
+            }
+        }
         return true
     }
 

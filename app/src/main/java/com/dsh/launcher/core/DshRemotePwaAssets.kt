@@ -5,6 +5,7 @@ object DshRemotePwaAssets {
     const val SW_PATH = "/dsh-pwa-sw.js"
     const val REGISTER_PATH = "/dsh-pwa-register.js"
     const val INJECT_TAG = "<script src=\"$REGISTER_PATH\" defer></script>"
+    const val RESUME_JS_PATH = DshPwaLaunchBridge.RESUME_JS_PATH
 
     val serviceWorkerJs: ByteArray = """
 self.addEventListener('install', function () { self.skipWaiting(); });
@@ -32,5 +33,6 @@ self.addEventListener('fetch', function (event) {
     fun httpsResources(): Map<String, RemotePwaResource> = mapOf(
         SW_PATH to RemotePwaResource("text/javascript; charset=utf-8", serviceWorkerJs, extraHeaders = "Service-Worker-Allowed: /\r\n"),
         REGISTER_PATH to RemotePwaResource("text/javascript; charset=utf-8", registerJs),
+        RESUME_JS_PATH to RemotePwaResource("text/javascript; charset=utf-8", DshPwaLaunchBridge.resumeJs),
     )
 }

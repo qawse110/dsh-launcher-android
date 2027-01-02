@@ -200,12 +200,14 @@ object LanAccessRuntime {
             if (tailscaleProxy?.isRunning == true && boundTailscaleIp == tailscale.ipv4 && boundTailscaleLeafFp == leafFp) return
             tailscaleProxy?.stop(); tailscaleProxy = null; boundTailscaleIp = null; boundTailscaleLeafFp = null; tailscaleError = null
             try {
+                val canonicalAuthority = tailscale.ipv4 + ":" + LanAccessPolicy.LAN_PORT
                 val proxy = MagpieRemoteHttpsProxy(
                     upstreamPort = LanAccessPolicy.WEB_PORT,
                     sslContext = MagpieRemoteTls.sslContext(identity),
                     resources = DshRemotePwaAssets.httpsResources(),
                     injectedHtmlTag = DshRemotePwaAssets.INJECT_TAG,
-                    canonicalAuthority = tailscale.ipv4 + ":" + LanAccessPolicy.LAN_PORT,
+                    canonicalAuthority = canonicalAuthority,
+                    coldLaunchBridge = DshPwaLaunchBridge(canonicalAuthority),
                 )
                 proxy.start(tailscale.ipv4, LanAccessPolicy.LAN_PORT)
                 tailscaleProxy = proxy
